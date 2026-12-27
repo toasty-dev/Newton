@@ -83,8 +83,11 @@ pub struct App {
 }
 
 pub fn run(path: Option<PathBuf>) -> Result<(), Problem> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/newton.png"))
+        .map_err(|e| Problem(format!("the icon is damaged: {e}")))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_title("Newton")
             .with_app_id("newton")
             .with_inner_size([1440.0, 900.0])

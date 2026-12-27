@@ -1,7 +1,7 @@
 //! Reaching a document that is open in the app, over a socket only this user can use.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 use super::tools::{self, Reply, Studio};
 use super::workspace::Workspace;
@@ -85,7 +87,12 @@ pub fn listen(
     // A crashed app with the same process id may have left one behind.
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).map_err(failed)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(&path, private).map_err(failed)?;
+    }
     let closed = Arc::new(AtomicBool::new(false));
     let shut = Arc::clone(&closed);
     // Holding the workspace itself here would keep a closed design's file locked.

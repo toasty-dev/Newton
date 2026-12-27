@@ -8,7 +8,7 @@ use crate::document::{Problem, fingerprint};
 const REMEMBERED: usize = 24;
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from)
+    std::env::home_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 /// `NEWTON_HOME` moves both folders, which keeps trial runs away from real designs.
@@ -21,10 +21,17 @@ pub fn designs_folder() -> PathBuf {
 }
 
 fn data_folder() -> PathBuf {
+    let (variable, usual, name) = if cfg!(windows) {
+        ("LOCALAPPDATA", "AppData/Local", "Newton")
+    } else if cfg!(target_os = "macos") {
+        ("XDG_DATA_HOME", "Library/Application Support", "Newton")
+    } else {
+        ("XDG_DATA_HOME", ".local/share", "newton")
+    };
     moved("data").unwrap_or_else(|| {
-        std::env::var_os("XDG_DATA_HOME")
-            .map_or_else(|| home().join(".local/share"), PathBuf::from)
-            .join("newton")
+        std::env::var_os(variable)
+            .map_or_else(|| home().join(usual), PathBuf::from)
+            .join(name)
     })
 }
 
@@ -40,7 +47,11 @@ pub fn free_path(name: &str) -> Result<PathBuf, Problem> {
         .map_err(|e| Problem(format!("can't create {}: {e}", folder.display())))?;
     let name: String = name
         .chars()
-        .map(|c| if c == '/' || c.is_control() { ' ' } else { c })
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
         .take(60)
         .collect();
     let name = name.trim_matches([' ', '.']);
@@ -71,8 +82,18 @@ fn store(list: &[PathBuf]) -> Result<(), Problem> {
     write_safely(&folder.join("recent.json"), &bytes)
 }
 
+/// One spelling per file. Windows' own version adds a prefix that other programs refuse.
+fn settled(path: &Path) -> PathBuf {
+    let settled = if cfg!(windows) {
+        std::path::absolute(path)
+    } else {
+        path.canonicalize()
+    };
+    settled.unwrap_or_else(|_| path.to_owned())
+}
+
 pub fn remember(path: &Path) -> Result<(), Problem> {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let path = settled(path);
     let mut list = recent();
     list.retain(|known| *known != path);
     list.insert(0, path);
@@ -88,7 +109,7 @@ pub fn forget(path: &Path) -> Result<(), Problem> {
 }
 
 pub fn preview_path(path: &Path) -> PathBuf {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let path = settled(path);
     let name = fingerprint(path.as_os_str().as_encoded_bytes());
     data_folder().join("previews").join(format!("{name}.png"))
 }

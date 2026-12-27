@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 description = "A local, native UI design tool with built-in MCP"
 license = "MIT"
+repository = "https://github.com/toasty-dev/Newton"
 
 [dependencies]
 rfd = "0.18"
@@ -27,6 +28,9 @@ usvg = { version = "0.51", default-features = false, features = ["text", "system
 tokio = { version = "1", features = ["rt", "macros"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 vello_gpu = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }

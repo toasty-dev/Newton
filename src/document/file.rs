@@ -191,20 +191,56 @@ pub fn write_safely(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
     written.map_err(failed)
 }
 
-/// A private folder for sockets and locks that disappears with the login session.
-pub fn runtime_folder() -> Result<PathBuf, Problem> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
+/// Agent programs often start servers without the variable, so the standard place is the fallback.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn runtime_base() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .ok_or_else(|| Problem("XDG_RUNTIME_DIR is not set".to_owned()))?;
-    let folder = base.join("newton");
-    let made = match fs::DirBuilder::new().mode(0o700).create(&folder) {
+        .or_else(|| {
+            let user = fs::metadata("/proc/self").ok()?.uid();
+            Some(PathBuf::from(format!("/run/user/{user}")))
+        })
+}
+
+/// macOS gives every user a private temporary folder.
+#[cfg(target_os = "macos")]
+fn runtime_base() -> Option<PathBuf> {
+    Some(std::env::temp_dir())
+}
+
+#[cfg(windows)]
+fn runtime_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+#[cfg(unix)]
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match fs::DirBuilder::new().mode(0o700).create(folder) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
         }
         other => other,
-    };
-    made.map_err(|e| Problem(format!("can't use {}: {e}", folder.display())))?;
+    }
+}
+
+/// Everything in a Windows user's local data is already closed to other users.
+#[cfg(windows)]
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(folder)
+}
+
+/// A folder for sockets and locks that only this user can use.
+pub fn runtime_folder() -> Result<PathBuf, Problem> {
+    let base = runtime_base()
+        .ok_or_else(|| Problem("there is no private folder for running programs".to_owned()))?;
+    let folder = base.join(if cfg!(windows) {
+        "Newton/run"
+    } else {
+        "newton"
+    });
+    make_private(&folder).map_err(|e| Problem(format!("can't use {}: {e}", folder.display())))?;
     Ok(folder)
 }
 

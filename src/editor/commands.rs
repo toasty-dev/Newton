@@ -182,9 +182,9 @@ impl Command {
 
     pub fn shortcut(self, ctx: &Context) -> String {
         match self {
-            Self::Copy => "Ctrl+C".to_owned(),
-            Self::Cut => "Ctrl+X".to_owned(),
-            Self::Paste => "Ctrl+V".to_owned(),
+            Self::Copy => ctx.format_shortcut(&keys(CTRL, Key::C)),
+            Self::Cut => ctx.format_shortcut(&keys(CTRL, Key::X)),
+            Self::Paste => ctx.format_shortcut(&keys(CTRL, Key::V)),
             _ => SHORTCUTS
                 .iter()
                 .find(|(command, _)| *command == self)

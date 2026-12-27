@@ -2681,6 +2681,7 @@ dependencies = [
  "skrifa 0.50.0",
  "taffy",
  "tokio",
+ "uds_windows",
  "ureq",
  "usvg",
  "vello_gpu",

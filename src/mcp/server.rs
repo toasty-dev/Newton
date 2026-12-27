@@ -210,7 +210,7 @@ fn absolute(path: &str) -> Result<PathBuf, Problem> {
     let expanded = path
         .strip_prefix("~")
         .ok()
-        .and_then(|rest| Some(PathBuf::from(std::env::var_os("HOME")?).join(rest)))
+        .and_then(|rest| Some(std::env::home_dir()?.join(rest)))
         .unwrap_or(path);
     std::path::absolute(&expanded)
         .map_err(|e| Problem(format!("can't use {}: {e}", expanded.display())))

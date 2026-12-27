@@ -1,3 +1,6 @@
+// Without this, opening the app on Windows also opens a console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
