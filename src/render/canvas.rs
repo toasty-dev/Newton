@@ -40,6 +40,8 @@ pub struct Canvas {
     backdrop: Option<wgpu::Texture>,
     started: bool,
     background: Color,
+    /// Reuses drawn letters: several times faster, but they snap to whole pixels vertically.
+    pub quick_text: bool,
 }
 
 impl Canvas {
@@ -66,6 +68,7 @@ impl Canvas {
             backdrop: None,
             started: false,
             background: Color::TRANSPARENT,
+            quick_text: false,
             gpu,
         }
     }
@@ -169,6 +172,7 @@ impl Canvas {
                     .glyph_run(&mut self.resources, run.font())
                     .font_size(run.font_size())
                     .hint(false)
+                    .atlas_cache(self.quick_text)
                     .normalized_coords(&coords);
                 if let Some(angle) = run.synthesis().skew() {
                     let slant = f64::from(angle).to_radians().tan();

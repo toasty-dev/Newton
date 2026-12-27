@@ -193,6 +193,11 @@ impl App {
         let Some(desk) = &mut self.desk else {
             return true;
         };
+        // Undo can't bring an image back after this, so nothing needs the unused ones.
+        let _ = lock(&desk.workspace).session.edit(|document| {
+            document.forget_unused_assets();
+            Ok(())
+        });
         let saved = desk.save_now();
         if desk.state.attempt(saved).is_none() {
             ctx.request_repaint();
@@ -638,6 +643,7 @@ fn canvas(ui: &Ui, state: &mut State, workspace: &mut Workspace, picture: &mut P
     let page = workspace.page;
     let text = &mut workspace.session.text;
     let drawn = picture.refresh(key, size, backdrop, |painter| {
+        painter.canvas.quick_text = true;
         picture::page(painter, &document, text, page, view.pixels(scale))
     });
     state.attempt(drawn.map_err(|e| Problem(e.0)));

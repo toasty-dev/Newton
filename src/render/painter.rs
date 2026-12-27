@@ -132,6 +132,7 @@ impl Painter {
             .and_then(|page| page.fills.first())
             .and_then(|paint| document.color(paint))
             .map_or(Ink::TRANSPARENT, ink);
+        self.canvas.quick_text = false;
         self.begin(size.0 as u16, size.1 as u16, background);
         let view = Affine::scale(scale) * Affine::translate(-area.origin().to_vec2());
         for id in roots {
@@ -191,7 +192,19 @@ impl Painter {
     }
 
     fn body(&mut self, pass: &mut Pass, node: &Node, transform: Affine) -> Result<(), GpuError> {
-        let outline = silhouette(pass.document, node.id, pass.text);
+        // Outlining every letter is slow, and plain text never looks at it.
+        let plain = node.kind == Kind::Text
+            && node.stroke.is_none()
+            && node.effects.is_empty()
+            && node
+                .fills
+                .iter()
+                .all(|paint| matches!(paint, Paint::Solid { .. } | Paint::Saved { .. }));
+        let outline = if plain {
+            Silhouette::default()
+        } else {
+            silhouette(pass.document, node.id, pass.text)
+        };
         let shape = Form {
             rule: if outline.even_odd {
                 Fill::EvenOdd
