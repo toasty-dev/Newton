@@ -1,6 +1,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use i_overlay::core::fill_rule::FillRule as Winding;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
 use linesweeper::{BinaryOp, FillRule, binary_op};
 use parley::{Layout, PositionedLayoutItem};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
@@ -8,6 +11,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use vello_gpu::kurbo::{
     Affine, BezPath, Ellipse, PathEl, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Vec2,
+    flatten,
 };
 
 use crate::document::{BooleanOperation, Document, Kind, Node, NodeId, TextVertical, local};
@@ -283,30 +287,142 @@ fn boolean(document: &Document, node: &Node, text: &mut TextEngine) -> Silhouett
     })
 }
 
+// `linesweeper` keeps true curves but gets about one in a hundred tangled shapes wrong;
+// `i_overlay` is dependable but only knows straight lines. Curves are used when both agree.
 pub fn combine(
     first: &Silhouette,
     rest: &[Silhouette],
     operation: BooleanOperation,
 ) -> Option<Silhouette> {
+    let straight = combine_straight(first, rest, operation);
+    // The library is young and may panic on unusual curves; that must not take the app down.
+    let curved = catch_unwind(AssertUnwindSafe(|| combine_curved(first, rest, operation)))
+        .ok()
+        .flatten();
+    let path = match (curved, straight) {
+        (Some(curved), Some(straight)) if agree(&curved, &straight) => curved,
+        (_, Some(straight)) => straight,
+        (curved, None) => curved?,
+    };
+    Some(Silhouette {
+        path,
+        even_odd: false,
+    })
+}
+
+fn agree(a: &BezPath, b: &BezPath) -> bool {
+    let bounds = |path: &BezPath| {
+        if path.elements().is_empty() {
+            Rect::ZERO
+        } else {
+            path.bounding_box()
+        }
+    };
+    let (one, two) = (bounds(a), bounds(b));
+    let size = two.width() + two.height();
+    let near = |x: f64, y: f64| (x - y).abs() < 0.1 + size * 1e-3;
+    // Errors can cancel out in the area, so a grid of points has to match too.
+    let mut lines = BezPath::new();
+    flatten(a, FLATNESS, |element| lines.push(element));
+    let differing = (0..GRID * GRID).filter(|i| {
+        let step = |n: u32| (f64::from(n) + 0.5) / f64::from(GRID);
+        let at = Point::new(
+            two.x0 + two.width() * step(i % GRID),
+            two.y0 + two.height() * step(i / GRID),
+        );
+        (lines.winding(at) == 0) != (b.winding(at) == 0)
+    });
+    differing.count() < 2
+        && (a.area().abs() - b.area().abs()).abs() < 0.1 + size * FLATNESS * 4.0
+        && near(one.x0, two.x0)
+        && near(one.y0, two.y0)
+        && near(one.x1, two.x1)
+        && near(one.y1, two.y1)
+}
+
+const FLATNESS: f64 = 0.01;
+const GRID: u32 = 28;
+
+type Rings = Vec<Vec<[f64; 2]>>;
+
+fn combine_straight(
+    first: &Silhouette,
+    rest: &[Silhouette],
+    operation: BooleanOperation,
+) -> Option<BezPath> {
+    let rule = match operation {
+        BooleanOperation::Union => OverlayRule::Union,
+        BooleanOperation::Subtract => OverlayRule::Difference,
+        BooleanOperation::Intersect => OverlayRule::Intersect,
+        BooleanOperation::Exclude => OverlayRule::Xor,
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut result = rings(first);
+        for shape in rest {
+            result = overlay(&result, &rings(shape), rule);
+        }
+        let mut path = BezPath::new();
+        for ring in result {
+            for (place, [x, y]) in ring.into_iter().enumerate() {
+                if place == 0 {
+                    path.move_to((x, y));
+                } else {
+                    path.line_to((x, y));
+                }
+            }
+            path.close_path();
+        }
+        path
+    }))
+    .ok()
+}
+
+fn overlay(a: &Rings, b: &Rings, rule: OverlayRule) -> Rings {
+    a.overlay(b, rule, Winding::NonZero)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn rings(shape: &Silhouette) -> Rings {
+    let mut rings = Rings::new();
+    flatten(&shape.path, FLATNESS, |element| match element {
+        PathEl::MoveTo(p) => rings.push(vec![[p.x, p.y]]),
+        PathEl::LineTo(p) => {
+            if let Some(ring) = rings.last_mut() {
+                ring.push([p.x, p.y]);
+            }
+        }
+        _ => {}
+    });
+    let rule = if shape.even_odd {
+        Winding::EvenOdd
+    } else {
+        Winding::NonZero
+    };
+    rings
+        .overlay(&Rings::new(), OverlayRule::Subject, rule)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn combine_curved(
+    first: &Silhouette,
+    rest: &[Silhouette],
+    operation: BooleanOperation,
+) -> Option<BezPath> {
     let operation = match operation {
         BooleanOperation::Union => BinaryOp::Union,
         BooleanOperation::Subtract => BinaryOp::Difference,
         BooleanOperation::Intersect => BinaryOp::Intersection,
         BooleanOperation::Exclude => BinaryOp::Xor,
     };
-    // The library is young and may panic on unusual curves; that must not take the app down.
-    catch_unwind(AssertUnwindSafe(|| {
-        let mut path = plain(first)?;
-        for shape in rest {
-            path = join(&path, &plain(shape)?, FillRule::NonZero, operation)?;
-        }
-        Some(Silhouette {
-            path,
-            even_odd: false,
-        })
-    }))
-    .ok()
-    .flatten()
+    let mut path = plain(first)?;
+    for shape in rest {
+        path = join(&path, &plain(shape)?, FillRule::NonZero, operation)?;
+    }
+    Some(path)
 }
 
 fn join(a: &BezPath, b: &BezPath, rule: FillRule, operation: BinaryOp) -> Option<BezPath> {
