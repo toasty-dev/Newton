@@ -592,8 +592,15 @@ fn previews(ctx: &Context, workspace: &mut Workspace, state: &mut State, picture
     if let Some(drawn) = state.attempt(drawn) {
         let size = [drawn.width() as usize, drawn.height() as usize];
         let pixels = egui::ColorImage::from_rgba_unmultiplied(size, drawn.as_raw());
-        let texture = ctx.load_texture("component", pixels, egui::TextureOptions::LINEAR);
-        state.previews.insert(id, (revision, texture));
+        let options = egui::TextureOptions::LINEAR;
+        // Replacing the texture would blank it for a frame, since the old one is already queued.
+        if let Some((shown, texture)) = state.previews.get_mut(&id) {
+            texture.set(pixels, options);
+            *shown = revision;
+        } else {
+            let texture = ctx.load_texture("component", pixels, options);
+            state.previews.insert(id, (revision, texture));
+        }
     }
     ctx.request_repaint();
 }

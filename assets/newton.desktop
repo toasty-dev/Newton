@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Newton
+Comment=Design user interfaces
+Exec=newton %f
+Icon=newton
+Terminal=false
+Categories=Graphics;VectorGraphics;
+StartupWMClass=newton
