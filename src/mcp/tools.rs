@@ -19,6 +19,7 @@ use crate::document::{
 use crate::import;
 use crate::render::gpu::Gpu;
 use crate::render::painter::Painter;
+use crate::starters;
 
 const LARGEST_SHOT: f64 = 1600.0;
 
@@ -205,6 +206,12 @@ pub const TOOLS: &[Tool] = &[
         "Turns a frame, or several nodes together, into a reusable component.",
         || json!({"nodes": ids("Node ids"), "name": text("Name of the component")}),
         &["nodes"],
+    ),
+    write(
+        "add_starter_kit",
+        "Adds a page of ready components (buttons, inputs, cards, bars, dialogs) with colors and text styles, and lists them.",
+        || json!({}),
+        &[],
     ),
     write(
         "create_variant_set",
@@ -398,6 +405,10 @@ pub fn call(
                 return problem(format!("there is nothing to {name}"));
             }
             json!({"done": true}).into()
+        }
+        "add_starter_kit" => {
+            workspace.session.edit(starters::add_kit)?;
+            look(workspace, "list_components", Value::Null)?.into()
         }
         _ => change(workspace, name, arguments)?.into(),
     };

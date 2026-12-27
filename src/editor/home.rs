@@ -13,6 +13,7 @@ use super::layers::truncated;
 use super::top::SCREENS;
 use super::{files, theme, widgets};
 use crate::document::Problem;
+use crate::starters::{STARTERS, Starter};
 
 const WIDEST: f32 = 1040.0;
 const GAP: f32 = 16.0;
@@ -22,6 +23,8 @@ pub struct Home {
     pub problem: Option<String>,
     /// Read when first shown after a refresh.
     recent: Option<Vec<Recent>>,
+    /// Pictures of the starter designs, loaded once.
+    starters: Vec<Option<TextureHandle>>,
 }
 
 pub enum Choice {
@@ -29,6 +32,7 @@ pub enum Choice {
     Open(PathBuf),
     Browse,
     Figma,
+    Starter(&'static Starter),
 }
 
 struct Recent {
@@ -104,8 +108,9 @@ impl Home {
             }
         });
         let opened = self.recents(ui);
+        let started = self.starters(ui);
         ui.add_space(24.0);
-        choice.or(opened)
+        choice.or(started).or(opened)
     }
 
     fn warning(&mut self, ui: &mut Ui) {
@@ -119,6 +124,31 @@ impl Home {
         if close {
             self.problem = None;
         }
+    }
+
+    fn starters(&mut self, ui: &mut Ui) -> Option<Choice> {
+        if self.starters.is_empty() {
+            let ctx = ui.ctx();
+            self.starters = STARTERS
+                .iter()
+                .map(|starter| {
+                    let picture = image::load_from_memory(starter.preview).ok()?;
+                    Some(texture(ctx, starter.name, &picture))
+                })
+                .collect();
+        }
+        ui.add_space(16.0);
+        ui.label(theme::title("Start with a design", 14.0));
+        let width = ((ui.available_width() - 2.0 * GAP) / 3.0).floor();
+        let mut choice = None;
+        ui.horizontal(|ui| {
+            for (starter, preview) in STARTERS.iter().zip(&self.starters) {
+                if card(ui, starter.name, starter.detail, preview.as_ref(), width).clicked() {
+                    choice = Some(Choice::Starter(starter));
+                }
+            }
+        });
+        choice
     }
 
     fn recents(&mut self, ui: &mut Ui) -> Option<Choice> {
@@ -135,7 +165,13 @@ impl Home {
         let mut removed = None;
         ui.horizontal_wrapped(|ui| {
             for entry in recent.iter() {
-                let response = card(ui, entry, card_width);
+                let response = card(
+                    ui,
+                    &entry.name,
+                    &entry.when,
+                    entry.preview.as_ref(),
+                    card_width,
+                );
                 if response.clicked() {
                     choice = Some(Choice::Open(entry.path.clone()));
                 }
@@ -177,11 +213,15 @@ fn load(ctx: &Context) -> Vec<Recent> {
 
 fn preview(ctx: &Context, path: &Path) -> Option<TextureHandle> {
     // A missing or damaged preview only means a plain card.
-    let picture = image::open(files::preview_path(path)).ok()?.to_rgba8();
+    let picture = image::open(files::preview_path(path)).ok()?;
+    Some(texture(ctx, &path.to_string_lossy(), &picture))
+}
+
+fn texture(ctx: &Context, name: &str, picture: &image::DynamicImage) -> TextureHandle {
+    let picture = picture.to_rgba8();
     let size = [picture.width() as usize, picture.height() as usize];
     let pixels = ColorImage::from_rgba_unmultiplied(size, picture.as_raw());
-    let name = path.to_string_lossy();
-    Some(ctx.load_texture(name, pixels, TextureOptions::LINEAR))
+    ctx.load_texture(name, pixels, TextureOptions::LINEAR)
 }
 
 /// Days since 1970.
@@ -268,13 +308,19 @@ fn screen(ui: &mut Ui, name: &str, width: f64, height: f64) -> Response {
     response
 }
 
-fn card(ui: &mut Ui, entry: &Recent, width: f32) -> Response {
+fn card(
+    ui: &mut Ui,
+    name: &str,
+    detail: &str,
+    preview: Option<&TextureHandle>,
+    width: f32,
+) -> Response {
     let picture_height = (width * 0.64).round();
-    let (area, response) = tile(ui, vec2(width, picture_height + 50.0), &entry.name);
+    let (area, response) = tile(ui, vec2(width, picture_height + 50.0), name);
     let picture = Rect::from_min_size(area.min, vec2(width, picture_height)).shrink(6.0);
     ui.painter()
         .rect_filled(picture, theme::ROUND, theme::FIELD);
-    if let Some(texture) = &entry.preview {
+    if let Some(texture) = preview {
         // Crop the longer side so the picture fills the frame without stretching.
         let have = texture.resolution_vec2();
         let spare = picture.size() / (have * (picture.size() / have).max_elem());
@@ -292,7 +338,7 @@ fn card(ui: &mut Ui, entry: &Recent, width: f32) -> Response {
             theme::FAINT,
         );
     }
-    caption(ui, area, &entry.name, &entry.when);
+    caption(ui, area, name, detail);
     response
 }
 

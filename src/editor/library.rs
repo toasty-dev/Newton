@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, CursorIcon, Frame, Id, Image, Margin, Pos2, Rect, Response, Role, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align2, Button, CursorIcon, Frame, Id, Image, Margin, Pos2, Rect, Response, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 
 use super::commands::Command;
@@ -12,8 +12,9 @@ use super::layers::{kind_color, kind_icon, truncated};
 use super::pick::{chain_at, container_at};
 use super::state::{State, Tool};
 use super::theme;
-use crate::document::{Document, Kind, NodeId};
+use crate::document::{Document, Kind, NodeId, Paint};
 use crate::mcp::workspace::Workspace;
+use crate::starters;
 
 const GAP: f32 = 8.0;
 
@@ -33,6 +34,14 @@ pub fn show(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
     if entries.is_empty() {
         Frame::new().inner_margin(edges).show(ui, |ui| {
             ui.label(theme::muted("No components yet"));
+            ui.add_space(8.0);
+            let add = Button::new("Add starter kit")
+                .fill(theme::RAISED)
+                .min_size(vec2(ui.available_width(), 28.0));
+            if ui.add(add).clicked() {
+                let added = workspace.session.edit(starters::add_kit);
+                state.attempt(added);
+            }
         });
         return;
     }
@@ -134,8 +143,15 @@ fn card(
     let response = ui.interact(area, id, Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &entry.name));
     let picture = Rect::from_min_size(area.min, vec2(width, preview));
-    ui.painter()
-        .rect_filled(picture, theme::ROUND, theme::FIELD);
+    // Components are drawn to be seen on their page's color.
+    let page = document
+        .node(entry.page)
+        .and_then(|page| page.fills.first());
+    let back = match page {
+        Some(Paint::Solid { color }) => super::paint::shade(*color),
+        _ => theme::FIELD,
+    };
+    ui.painter().rect_filled(picture, theme::ROUND, back);
     if response.hovered() {
         let ring = Stroke::new(1.0, theme::ACCENT);
         ui.painter()

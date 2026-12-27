@@ -949,6 +949,17 @@ impl App {
         match choice {
             home::Choice::Open(path) => self.open(ctx, &path),
             home::Choice::Browse => self.ask(ctx, Dialog::Open),
+            home::Choice::Starter(starter) => match file::from_bytes(starter.design) {
+                Ok(document) => self.take_in(
+                    ctx,
+                    Imported {
+                        name: starter.name.to_owned(),
+                        document,
+                        notes: Vec::new(),
+                    },
+                ),
+                Err(Problem(reason)) => self.home.problem = Some(reason),
+            },
             home::Choice::Figma => self.figma = Some(figma::Dialog::default()),
             home::Choice::New(size) => {
                 let mut document = Document::default();

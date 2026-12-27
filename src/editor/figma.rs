@@ -152,6 +152,8 @@ pub fn notes(ctx: &Context, notes: &[String]) -> bool {
             ui.add_space(12.0);
             ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
+                // Keeps the floating scroll bar off the text.
+                ui.set_max_width(WIDTH - 16.0);
                 for note in notes {
                     ui.label(note);
                 }

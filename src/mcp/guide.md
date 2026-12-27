@@ -21,7 +21,8 @@ Any child's width or height can be a number, "hug" (fit content) or "fill" (shar
 In ordinary frames, pin_x and pin_y (start, end, both, center, scale) say how a child follows a resize.
 
 ## Components
-Create one with type "component", or `create_component` from existing nodes. Place copies with {"type":"instance","component":id,"contents":{"Label":{"text":"Save"}}}; contents changes layers by name. Group versions with `create_variant_set`; change an instance's version by updating its "component".
+`add_starter_kit` gives a new document a full set of components, colors and text styles to build with. Changing the saved color "Brand" with `set_styles` recolors all of it.
+Create one with type "component", or `create_component` from existing nodes. Place copies with {"type":"instance","component":id,"contents":{"Label":{"text":"Save"}}}; contents changes layers by name; when several share a name, go through the layer around it, as in "Confirm/Label". Group versions with `create_variant_set`, giving each a "variant" such as {"Style":"Primary","State":"Hover"} first if they differ in more than one way; change an instance's version by updating its "component".
 
 ## Prototype
 interactions on any node: [{"trigger":"click|hover|press|delay","delay_ms":0,"action":{"type":"go_to|open_overlay|change_variant","target":id} or {"type":"back"} or {"type":"close_overlay"},"transition":{"kind":"instant|dissolve|slide|push|smart","from":"left|right|top|bottom","easing":"linear|ease_in|ease_out|ease_in_out|spring","duration_ms":300}}]

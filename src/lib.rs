@@ -6,3 +6,4 @@ pub mod layout;
 pub mod mcp;
 pub mod prototype;
 pub mod render;
+pub mod starters;

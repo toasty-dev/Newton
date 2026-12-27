@@ -338,6 +338,19 @@ fn insert_instance(
     Ok(id)
 }
 
+/// The first layer called `name`, or one reached through others as in `Confirm/Label`.
+fn layer_called(document: &Document, root: NodeId, name: &str) -> Option<NodeId> {
+    let inside = document.subtree(root);
+    let called = |name: &str| {
+        let is = |id: &&NodeId| document.node(**id).is_some_and(|n| n.name == name);
+        inside.iter().skip(1).find(is).copied()
+    };
+    called(name).or_else(|| {
+        let (first, rest) = name.split_once('/')?;
+        layer_called(document, called(first.trim())?, rest.trim())
+    })
+}
+
 /// Changes layers inside an instance by name, such as `{"Label": {"text": "Save"}}`.
 pub fn patch_contents(
     document: &mut Document,
@@ -347,11 +360,18 @@ pub fn patch_contents(
     let Value::Object(contents) = contents else {
         return problem("\"contents\" should map layer names to changes");
     };
+    let node = document.get(instance)?;
+    if node.kind != Kind::Instance {
+        return problem(format!(
+            "\"contents\" only works on instances; change the layers inside \"{}\" by their ids",
+            node.name
+        ));
+    }
     for (name, changes) in contents {
-        let inside = document.subtree(instance);
-        let names = || inside.iter().skip(1).filter_map(|id| document.node(*id));
-        let Some(id) = names().find(|n| n.name == name).map(|n| n.id) else {
-            let known: Vec<&str> = names().map(|n| n.name.as_str()).collect();
+        let Some(id) = layer_called(document, instance, &name) else {
+            let inside = document.subtree(instance);
+            let names = inside.iter().skip(1).filter_map(|id| document.node(*id));
+            let known: Vec<&str> = names.map(|n| n.name.as_str()).collect();
             return problem(format!(
                 "the instance has no layer \"{name}\"; it has {}",
                 known.join(", ")
