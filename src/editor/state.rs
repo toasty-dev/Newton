@@ -117,8 +117,13 @@ pub enum Request {
     Save,
     SaveAs,
     PlaceImage,
+    /// Puts an image in one of the selection's fills.
+    FillImage(usize),
     ImportSvg,
-    Export { scale: f64, svg: bool },
+    Export {
+        scale: f64,
+        svg: bool,
+    },
     Play,
 }
 

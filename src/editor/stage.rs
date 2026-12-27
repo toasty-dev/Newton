@@ -880,8 +880,15 @@ fn finish(state: &mut State, workspace: &mut Workspace, at: Point) {
         Gesture::Connect { from, .. } => connect(state, workspace, from, at),
         Gesture::Change(Change {
             what: What::Draw { kind, .. },
+            from,
             ..
         }) => {
+            // A long press that never went anywhere is a click.
+            if (at - from).hypot() * state.view.zoom < 4.0 {
+                Command::Undo.run(state, workspace);
+                draw_default(state, workspace, kind, from);
+                return;
+            }
             state.tool = Tool::Select;
             let Some(id) = workspace.selection.first().copied() else {
                 return;

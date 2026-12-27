@@ -67,8 +67,6 @@ pub mod icon {
     pub const ACROSS: char = '\u{e049}';
     pub const DOWNWARD: char = '\u{e042}';
     pub const WRAP: char = '\u{e248}';
-    pub const ROTATE: char = '\u{e149}';
-    pub const CORNER: char = '\u{e648}';
     pub const UNDO: char = '\u{e2a1}';
     pub const REDO: char = '\u{e2a0}';
     pub const TEXT_LEFT: char = '\u{e185}';
@@ -203,6 +201,8 @@ fn visuals() -> Visuals {
         state.corner_radius = round;
         state.expansion = 0.0;
     }
+    // Checkboxes and sliders sit directly on a panel and need to stand out from it.
+    widgets.inactive.bg_fill = Color32::from_rgb(72, 72, 79);
     for state in [
         &mut widgets.inactive,
         &mut widgets.hovered,

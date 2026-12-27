@@ -1,5 +1,7 @@
 //! The window: a home screen, or one open design.
 
+#![allow(dead_code)]
+
 mod commands;
 mod design;
 mod files;
@@ -10,6 +12,7 @@ mod paint;
 mod pen;
 mod pick;
 mod picture;
+mod play;
 mod prototype;
 mod snap;
 mod stage;
@@ -39,6 +42,7 @@ use picture::Picture;
 use state::{Library, Mode, Request, State, Tool};
 
 const AUTOSAVE: f64 = 1.0;
+const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 const PASTED: &str = "newton-selection";
 
 /// What a dialog or background job came back with.
@@ -46,6 +50,7 @@ enum Finished {
     Open(PathBuf),
     SaveAs(PathBuf),
     Image(PathBuf),
+    Fill(PathBuf, usize),
     Svg(PathBuf),
     Export {
         path: PathBuf,
@@ -64,6 +69,7 @@ struct Desk {
     /// When the document last changed, and at which revision.
     touched: (u64, f64),
     saving: Option<JoinHandle<Result<Arc<Document>, Problem>>>,
+    play: Option<play::Play>,
 }
 
 pub struct App {
@@ -121,6 +127,13 @@ impl App {
         self.desk.as_ref().map(|desk| Arc::clone(&desk.workspace))
     }
 
+    /// Where a point of the page is in the window.
+    pub fn to_screen(&self, x: f64, y: f64) -> egui::Pos2 {
+        self.desk.as_ref().map_or(egui::Pos2::ZERO, |desk| {
+            desk.state.view.to_screen(Point::new(x, y))
+        })
+    }
+
     pub fn start(&mut self, ctx: &Context, workspace: Workspace) {
         self.leave(ctx);
         let picture = Picture::new(&self.render);
@@ -141,6 +154,7 @@ impl App {
             door,
             touched: (revision, 0.0),
             saving: None,
+            play: None,
         });
     }
 
@@ -202,6 +216,7 @@ impl App {
                 Request::PickFile => self.ask(ctx, Dialog::Open),
                 Request::SaveAs => self.ask(ctx, Dialog::SaveAs),
                 Request::PlaceImage => self.ask(ctx, Dialog::Image),
+                Request::FillImage(index) => self.ask(ctx, Dialog::Fill(index)),
                 Request::ImportSvg => self.ask(ctx, Dialog::Svg),
                 Request::Export { scale, svg } => self.ask(ctx, Dialog::Export { scale, svg }),
                 Request::Save => {
@@ -212,7 +227,12 @@ impl App {
                         }
                     }
                 }
-                Request::Play => {}
+                Request::Play => {
+                    if let Some(desk) = &mut self.desk {
+                        let started = play::Play::start(&self.render, &lock(&desk.workspace), ctx);
+                        desk.play = desk.state.attempt(started);
+                    }
+                }
             }
         }
         while let Ok(finished) = self.finished.1.try_recv() {
@@ -253,6 +273,7 @@ enum Dialog {
     Open,
     SaveAs,
     Image,
+    Fill(usize),
     Svg,
     Export { scale: f64, svg: bool },
 }
@@ -272,9 +293,13 @@ impl Dialog {
                 .save_file()
                 .map(|path| Finished::SaveAs(with_extension(path, EXTENSION))),
             Self::Image => files
-                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+                .add_filter("Images", &IMAGES)
                 .pick_file()
                 .map(Finished::Image),
+            Self::Fill(index) => files
+                .add_filter("Images", &IMAGES)
+                .pick_file()
+                .map(|path| Finished::Fill(path, index)),
             Self::Svg => files
                 .add_filter("SVG", &["svg"])
                 .pick_file()
@@ -418,6 +443,25 @@ impl Desk {
                 let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                 let id = place_image(workspace, read(&path)?, &name.unwrap_or_default(), middle)?;
                 self.state.select(workspace, vec![id]);
+                Ok(None)
+            }
+            Finished::Fill(path, index) => {
+                let bytes = read(&path)?;
+                let ids = workspace.selection.clone();
+                workspace.session.edit(|document| {
+                    let asset = document.add_asset(bytes)?;
+                    ids.iter().try_for_each(|id| {
+                        document.update(*id, |node| {
+                            if let Some(fill) = node.fills.get_mut(index) {
+                                *fill = Paint::Image {
+                                    asset: asset.clone(),
+                                    fit: crate::document::ImageFit::Fill,
+                                    opacity: 1.0,
+                                };
+                            }
+                        })
+                    })
+                })?;
                 Ok(None)
             }
             Finished::Svg(path) => {
@@ -805,6 +849,9 @@ impl eframe::App for App {
         match &mut self.desk {
             Some(desk) => {
                 desk.show(ui);
+                if desk.play.as_mut().is_some_and(|play| !play.show(&ctx)) {
+                    desk.play = None;
+                }
                 desk.autosave(&ctx);
             }
             None => {

@@ -27,6 +27,9 @@ usvg = { version = "0.51", default-features = false, features = ["text", "system
 tokio = { version = "1", features = ["rt", "macros"] }
 vello_gpu = "0.5"
 
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 warnings = "deny"

@@ -163,6 +163,19 @@ impl Player {
         Ok(player)
     }
 
+    pub const fn text(&mut self) -> &mut TextEngine {
+        &mut self.session.text
+    }
+
+    pub fn screen_name(&self) -> String {
+        let screen = self.session.document().node(self.screen);
+        screen.map_or_else(String::new, |screen| screen.name.clone())
+    }
+
+    pub const fn can_go_back(&self) -> bool {
+        !self.history.is_empty()
+    }
+
     pub fn size(&self) -> (f64, f64) {
         let size = self.size_of(self.screen);
         (size.width, size.height)
@@ -343,8 +356,12 @@ impl Player {
     }
 
     fn schedule(&mut self, root: NodeId) {
+        self.schedule_within(root, root);
+    }
+
+    fn schedule_within(&mut self, root: NodeId, part: NodeId) {
         let document = self.session.document();
-        for id in document.subtree(root) {
+        for id in document.subtree(part) {
             let Some(node) = document.node(id) else {
                 continue;
             };
@@ -386,13 +403,24 @@ impl Player {
     fn hit(&mut self, trigger: Trigger) -> Option<Hit> {
         let (root, found) = self.under()?;
         upward(self.session.document(), root, found).find_map(|node| {
-            let interaction = *node.interactions.iter().find(|i| i.trigger == trigger)?;
+            let own = node.interactions.iter().find(|i| i.trigger == trigger);
+            let interaction = *own.or_else(|| self.covered(node.id, trigger))?;
             Some(Hit {
                 root,
                 node: node.id,
                 interaction,
             })
         })
+    }
+
+    /// What the variant that hovering replaced would do, so a hover look doesn't have to repeat it.
+    fn covered(&self, instance: NodeId, trigger: Trigger) -> Option<&Interaction> {
+        let previous = self.hovers.iter().find_map(|hover| match hover.undo {
+            Undo::Variant(swap) if swap.instance == instance => Some(swap.previous),
+            _ => None,
+        })?;
+        let replaced = self.session.document().node(previous)?;
+        replaced.interactions.iter().find(|i| i.trigger == trigger)
     }
 
     fn refresh_hot(&mut self) {
@@ -615,6 +643,11 @@ impl Player {
         self.session
             .edit_merged("play", |document| document.swap(instance, component))
             .ok()?;
+        // Delays belong to the variant that is showing.
+        let own = key(self.session.document(), instance);
+        self.timers
+            .retain(|timer| timer.node != own && timer.node.0 != Some(instance));
+        self.schedule_within(root, instance);
         self.animate(before, transition, Change::Variant(root));
         Some(previous)
     }
@@ -801,7 +834,11 @@ fn topmost(document: &Document, text: &mut TextEngine, id: NodeId, at: Point) ->
             winding != 0
         }
     } else {
-        Rect::new(0.0, 0.0, node.width, node.height).contains(at)
+        // Lines have no height of their own to click on.
+        let reach = if node.kind == Kind::Line { 4.0 } else { 0.0 };
+        Rect::new(0.0, 0.0, node.width, node.height)
+            .inflate(reach, reach)
+            .contains(at)
     };
     // A boolean's children are only its ingredients.
     let child = if node.kind != Kind::Boolean && (inside || !node.clip) {
@@ -812,5 +849,5 @@ fn topmost(document: &Document, text: &mut TextEngine, id: NodeId, at: Point) ->
     } else {
         None
     };
-    child.or_else(|| inside.then_some(id))
+    child.or_else(|| (inside && node.kind != Kind::Group).then_some(id))
 }

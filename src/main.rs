@@ -6,7 +6,7 @@ fn main() -> ExitCode {
     let result = if first.as_deref() == Some("mcp".as_ref()) {
         newton::mcp::server::run()
     } else {
-        newton::editor::run(first.map(PathBuf::from))
+        newton::editor::run(first.map(PathBuf::from)).map_err(Into::into)
     };
     if let Err(problem) = result {
         eprintln!("newton: {problem}");

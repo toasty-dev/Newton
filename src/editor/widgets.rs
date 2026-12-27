@@ -1,8 +1,8 @@
 //! Controls the panels share.
 
 use eframe::egui::{
-    Align, Button, Color32, DragValue, Frame, Layout, Margin, Response, RichText, Role, Sense,
-    Stroke, Ui, Vec2, WidgetInfo, vec2,
+    Align, Align2, Button, Color32, DragValue, Frame, Layout, Margin, Response, RichText, Role,
+    Sense, Stroke, Ui, Vec2, WidgetInfo, vec2,
 };
 
 use super::theme;
@@ -41,7 +41,7 @@ pub fn sized_icon(
     }
     ui.painter().text(
         area.center(),
-        eframe::egui::Align2::CENTER_CENTER,
+        Align2::CENTER_CENTER,
         symbol,
         theme::icon_font(glyph),
         color,
@@ -144,11 +144,8 @@ pub fn number(
     let response = ui
         .allocate_ui_with_layout(
             vec2(width, 26.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_width(width);
-                ui.add_sized(vec2(width, 26.0), field)
-            },
+            Layout::top_down_justified(Align::LEFT),
+            |ui| ui.add(field),
         )
         .inner
         .on_hover_text(name);
@@ -220,6 +217,15 @@ pub fn dropdown<T: Clone + PartialEq>(
     eframe::egui::ComboBox::from_id_salt(salt)
         .width(width)
         .truncate()
+        .icon(|ui, area, _, _| {
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                theme::icon::DOWN,
+                theme::icon_font(12.0),
+                theme::MUTED,
+            );
+        })
         .selected_text(shown)
         .show_ui(ui, |ui| {
             for (value, label) in options {
@@ -229,6 +235,12 @@ pub fn dropdown<T: Clone + PartialEq>(
             }
         });
     picked
+}
+
+/// A button that opens a menu, marked with a small arrow.
+pub fn menu_button(label: RichText) -> Button<'static> {
+    let arrow = icon(theme::icon::DOWN, 11.0, theme::MUTED);
+    Button::new((label, arrow)).frame_when_inactive(false)
 }
 
 /// Tabs written as plain words.
