@@ -11,11 +11,12 @@ use super::state::{Request, State};
 use super::theme::{self, icon};
 use super::widgets::{self, Range, dropdown, icon_button, number, section};
 use crate::document::{
-    Align, AutoLayout, Color, Decoration, Direction, Distribute, Document, Effect, Kind, Node,
-    NodeId, Paint, Pin, Problem, Shadow, Sizing, Stroke as Line, StrokeAlign, StrokeCap, Text,
-    TextAlign, TextStyle, TextVertical, problem,
+    Align, AutoLayout, Color, Decoration, Direction, Distribute, Document, Effect, Glass, Grain,
+    Kind, Node, NodeId, Noise, Paint, Pin, Problem, Shadow, Sizing, Stroke as Line, StrokeAlign,
+    StrokeCap, Text, TextAlign, TextStyle, TextVertical, Texture, problem,
 };
 use crate::mcp::workspace::Workspace;
+use crate::render::painter::opaque;
 
 const FULL: f32 = 240.0;
 const HALF: f32 = 116.0;
@@ -935,6 +936,7 @@ impl Panel<'_> {
     fn effects(&mut self, ui: &mut Ui) {
         let document = Arc::clone(&self.document);
         let effects = self.shared(|node| node.effects.clone());
+        let covered = self.all(|node| opaque(&document, node));
         let mut add = false;
         section(
             ui,
@@ -948,6 +950,11 @@ impl Panel<'_> {
                 for (index, effect) in effects.iter().enumerate() {
                     ui.push_id(index, |ui| {
                         let (changed, remove) = effect_row(ui, &document, *effect);
+                        let behind =
+                            matches!(effect, Effect::BackgroundBlur { .. } | Effect::Glass(_));
+                        if behind && covered {
+                            ui.label(theme::muted("Hidden by the solid fill"));
+                        }
                         if remove {
                             self.change("remove effect", |node| {
                                 if index < node.effects.len() {
@@ -1404,12 +1411,22 @@ fn alignment(
     picked
 }
 
+const GRAIN: Range = Range {
+    least: 0.1,
+    most: 1000.0,
+    speed: 0.1,
+    suffix: "",
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
     Drop,
     Inner,
     Layer,
     Background,
+    Noise,
+    Texture,
+    Glass,
 }
 
 fn effect_row(ui: &mut Ui, document: &Document, effect: Effect) -> (Option<Effect>, bool) {
@@ -1418,12 +1435,18 @@ fn effect_row(ui: &mut Ui, document: &Document, effect: Effect) -> (Option<Effec
         Effect::InnerShadow(_) => Look::Inner,
         Effect::LayerBlur { .. } => Look::Layer,
         Effect::BackgroundBlur { .. } => Look::Background,
+        Effect::Noise(_) => Look::Noise,
+        Effect::Texture(_) => Look::Texture,
+        Effect::Glass(_) => Look::Glass,
     };
     let options = labels(&[
         (Look::Drop, "Drop shadow"),
         (Look::Inner, "Inner shadow"),
         (Look::Layer, "Layer blur"),
         (Look::Background, "Background blur"),
+        (Look::Glass, "Glass"),
+        (Look::Noise, "Noise"),
+        (Look::Texture, "Texture"),
     ]);
     let shadow = match effect {
         Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => shadow,
@@ -1451,6 +1474,9 @@ fn effect_row(ui: &mut Ui, document: &Document, effect: Effect) -> (Option<Effec
                 Look::Inner => Effect::InnerShadow(shadow),
                 Look::Layer => Effect::LayerBlur { radius },
                 Look::Background => Effect::BackgroundBlur { radius },
+                Look::Noise => Effect::Noise(Noise::default()),
+                Look::Texture => Effect::Texture(Texture::default()),
+                Look::Glass => Effect::Glass(Glass::default()),
             });
         }
         remove = icon_button(ui, icon::MINUS, "Remove effect", false).clicked();
@@ -1476,6 +1502,15 @@ fn effect_row(ui: &mut Ui, document: &Document, effect: Effect) -> (Option<Effec
                 }
             });
         }
+        Look::Noise | Look::Texture | Look::Glass => {
+            let settings = match effect {
+                Effect::Noise(noise) => noise_settings(ui, document, noise).map(Effect::Noise),
+                Effect::Texture(texture) => texture_settings(ui, texture).map(Effect::Texture),
+                Effect::Glass(glass) => glass_settings(ui, glass).map(Effect::Glass),
+                _ => None,
+            };
+            changed = changed.or(settings);
+        }
         Look::Layer | Look::Background => {
             if let Some(radius) = number(ui, "Blur ", "Blur", HALF, Some(radius), Range::SIZE) {
                 changed = Some(if look == Look::Layer {
@@ -1487,4 +1522,86 @@ fn effect_row(ui: &mut Ui, document: &Document, effect: Effect) -> (Option<Effec
         }
     }
     (changed, remove)
+}
+
+/// A 0 to 1 value, shown as a percentage.
+fn share(ui: &mut Ui, label: &str, name: &str, value: &mut f64) -> bool {
+    let now = Some((*value * 100.0).round());
+    number(ui, label, name, HALF, now, Range::PERCENT).is_some_and(|new| {
+        *value = new / 100.0;
+        true
+    })
+}
+
+fn amount(ui: &mut Ui, label: &str, name: &str, value: &mut f64, range: Range) -> bool {
+    number(ui, label, name, HALF, Some(*value), range).is_some_and(|new| {
+        *value = new;
+        true
+    })
+}
+
+fn noise_settings(ui: &mut Ui, document: &Document, mut noise: Noise) -> Option<Noise> {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let options = labels(&[
+            (Grain::One, "One color"),
+            (Grain::Two, "Two colors"),
+            (Grain::Many, "Many colors"),
+        ]);
+        if let Some(colors) = dropdown(ui, "noise colors", HALF, Some(&noise.colors), &options) {
+            noise.colors = colors;
+            changed = true;
+        }
+        if noise.colors == Grain::Many {
+            changed |= share(ui, "Opacity ", "Opacity", &mut noise.opacity);
+            return;
+        }
+        if let Some(color) = paint::plain(ui, document, noise.color, "Noise color") {
+            noise.color = color;
+            changed = true;
+        }
+        if noise.colors == Grain::Two {
+            let now = noise.second_color;
+            if let Some(color) = paint::plain(ui, document, now, "Second noise color") {
+                noise.second_color = color;
+                changed = true;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        changed |= amount(ui, "Size ", "Speck size", &mut noise.size, GRAIN);
+        changed |= share(ui, "Density ", "Density", &mut noise.density);
+    });
+    changed.then_some(noise)
+}
+
+fn texture_settings(ui: &mut Ui, mut texture: Texture) -> Option<Texture> {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= amount(ui, "Size ", "Grain size", &mut texture.size, GRAIN);
+        changed |= amount(ui, "Radius ", "Radius", &mut texture.radius, Range::SIZE);
+    });
+    changed |= ui
+        .checkbox(&mut texture.clip, "Keep inside the shape")
+        .changed();
+    changed.then_some(texture)
+}
+
+fn glass_settings(ui: &mut Ui, mut glass: Glass) -> Option<Glass> {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let angle = &mut glass.light_angle;
+        changed |= amount(ui, "Light ", "Light angle", angle, Range::DEGREES);
+        let intensity = &mut glass.light_intensity;
+        changed |= share(ui, "Shine ", "Light intensity", intensity);
+    });
+    ui.horizontal(|ui| {
+        changed |= share(ui, "Refraction ", "Refraction", &mut glass.refraction);
+        changed |= amount(ui, "Depth ", "Depth", &mut glass.depth, Range::SIZE);
+    });
+    ui.horizontal(|ui| {
+        changed |= share(ui, "Dispersion ", "Color split", &mut glass.dispersion);
+        changed |= amount(ui, "Frost ", "Frost", &mut glass.frost, Range::SIZE);
+    });
+    changed.then_some(glass)
 }

@@ -338,6 +338,100 @@ pub enum Effect {
     InnerShadow(Shadow),
     LayerBlur { radius: f64 },
     BackgroundBlur { radius: f64 },
+    Noise(Noise),
+    Texture(Texture),
+    Glass(Glass),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grain {
+    /// Specks of one color.
+    #[default]
+    One,
+    Two,
+    /// Specks of any color.
+    Many,
+}
+
+/// Specks scattered over a layer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Noise {
+    pub colors: Grain,
+    pub color: Color,
+    /// Only with two colors.
+    pub second_color: Color,
+    /// Only with many colors; otherwise the colors have their own.
+    pub opacity: f64,
+    pub size: f64,
+    /// The share of the layer that gets a speck, 0 to 1.
+    pub density: f64,
+}
+
+impl Default for Noise {
+    fn default() -> Self {
+        Self {
+            colors: Grain::One,
+            color: Color([0, 0, 0, 64]),
+            second_color: Color([255, 255, 255, 64]),
+            opacity: 0.25,
+            size: 1.0,
+            density: 0.5,
+        }
+    }
+}
+
+/// Roughens a layer, most visibly at its edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Texture {
+    pub size: f64,
+    /// How far the edge is scattered.
+    pub radius: f64,
+    /// Keeps the result inside the original outline.
+    pub clip: bool,
+}
+
+impl Default for Texture {
+    fn default() -> Self {
+        Self {
+            size: 2.0,
+            radius: 6.0,
+            clip: false,
+        }
+    }
+}
+
+/// Bends what is behind a layer, like a lens with a rounded edge.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Glass {
+    /// Where the light comes from, in degrees clockwise from straight above.
+    pub light_angle: f64,
+    /// 0 to 1.
+    pub light_intensity: f64,
+    /// How strongly the edge bends the view, 0 to 1.
+    pub refraction: f64,
+    /// How wide the rounded edge is.
+    pub depth: f64,
+    /// How far colors split at the edge, 0 to 1.
+    pub dispersion: f64,
+    /// Blurs what shows through.
+    pub frost: f64,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            light_angle: -45.0,
+            light_intensity: 0.8,
+            refraction: 0.8,
+            depth: 20.0,
+            dispersion: 0.5,
+            frost: 4.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

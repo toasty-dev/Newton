@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
 use image::imageops::FilterType;
-use vello_gpu::kurbo::{Affine, Cap, Join, Point, Rect, Shape, Stroke as Pen, Vec2};
-use vello_gpu::peniko::{BlendMode, ColorStop, Extend, Fill, Gradient, ImageQuality, ImageSampler};
+use vello_gpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape, Stroke as Pen, Vec2};
+use vello_gpu::peniko::{
+    BlendMode, ColorStop, Compose, Extend, Fill, Gradient, ImageQuality, ImageSampler, Mix,
+};
 use vello_gpu::{Image, ImageSource, PaintType, TextureId, TextureRegion};
 
 use super::canvas::{Canvas, Color as Ink};
 use super::gpu::{Gpu, GpuError};
+use super::shaders::Lens;
 use crate::document::{
-    Color, Document, Effect, ImageFit, Kind, Node, NodeId, Paint, Shadow, Stop, Stroke,
-    StrokeAlign, StrokeCap, StrokeJoin, local,
+    Color, Document, Effect, Grain, ImageFit, Kind, Node, NodeId, Noise, Paint, Shadow, Stop,
+    Stroke, StrokeAlign, StrokeCap, StrokeJoin, Texture, local,
 };
 use crate::geometry::{Silhouette, box_path, corner_radii, silhouette, text_layout};
 use crate::layout::text::TextEngine;
@@ -184,8 +187,76 @@ impl Painter {
             self.canvas.push_blur((radius / 2.0) as f32, transform);
             layers += 1;
         }
-        self.body(pass, node, transform)?;
+        let texture = node.effects.iter().find_map(|effect| match effect {
+            Effect::Texture(texture) if texture.radius > 0.0 => Some(*texture),
+            _ => None,
+        });
+        match texture {
+            Some(texture) => self.rough(pass, node, transform, texture)?,
+            None => self.body(pass, node, transform)?,
+        }
         for _ in 0..layers {
+            self.canvas.pop();
+        }
+        Ok(())
+    }
+
+    /// Draws a node on its own, then puts it back with its pixels scattered.
+    fn rough(
+        &mut self,
+        pass: &mut Pass,
+        node: &Node,
+        transform: Affine,
+        texture: Texture,
+    ) -> Result<(), GpuError> {
+        let own = Rect::new(0.0, 0.0, node.width, node.height);
+        let scale = scale_of(transform);
+        let limit = self.canvas.gpu().device.limits().max_texture_dimension_2d;
+        let room = (f64::from(limit) - pass.view.width().max(pass.view.height())) / 2.0 - 2.0;
+        // shortcut: pixels move at most 1000 canvas pixels, raise it if huge zooms need more
+        let spread = (texture.radius * scale + 1.0).clamp(0.0, room.clamp(0.0, 1000.0));
+        let mut area = transform.transform_rect_bbox(reach(node, own));
+        if node.fills.is_empty()
+            && !node.clip
+            && let Some(all) = pass.document.bounds(node.id)
+        {
+            // Contents may stick out of a node that only holds them.
+            let to_page = pass.document.world(node.id);
+            area = area.union((transform * to_page.inverse()).transform_rect_bbox(all));
+        }
+        // Pixels just out of view can be scattered into it.
+        let area = area
+            .inflate(spread, spread)
+            .intersect(pass.view.inflate(spread, spread))
+            .expand();
+        if area.width() < 1.0 || area.height() < 1.0 {
+            return Ok(());
+        }
+        let main = self
+            .canvas
+            .set_aside(area.width() as u16, area.height() as u16);
+        let view = std::mem::replace(
+            &mut pass.view,
+            Rect::new(0.0, 0.0, area.width(), area.height()),
+        );
+        let moved = Affine::translate(-area.origin().to_vec2()) * transform;
+        let drawn = self.body(pass, node, moved);
+        pass.view = view;
+        let layer = self.canvas.rejoin(main)?;
+        drawn?;
+        let grain = (texture.size, texture.radius.min(spread / scale.max(1e-6)));
+        let rough = self.canvas.roughen(&layer, area.origin(), transform, grain);
+        if texture.clip {
+            let shape = silhouette(pass.document, node.id, pass.text);
+            let rule = if shape.even_odd {
+                Fill::EvenOdd
+            } else {
+                Fill::NonZero
+            };
+            self.canvas.push_clip(&shape.path, transform, rule);
+        }
+        self.canvas.picture(&rough, area.origin());
+        if texture.clip {
             self.canvas.pop();
         }
         Ok(())
@@ -220,22 +291,28 @@ impl Painter {
                     self.drop_shadow(pass, node, &shape, transform, shadow, filled)?;
                 }
             }
-            for effect in &node.effects {
-                if let Effect::BackgroundBlur { radius } = effect
-                    && *radius > 0.0
-                {
-                    let sigma = radius / 2.0 * transform.determinant().abs().sqrt();
-                    self.canvas.blur_behind(
-                        &shape.outline.path,
-                        transform,
-                        shape.rule,
-                        sigma as f32,
-                    )?;
-                }
-            }
+            self.behind(node, &shape, transform)?;
+        }
+        let noises: Vec<Noise> = node
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Noise(noise) if !pass.shadow => Some(*noise),
+                _ => None,
+            })
+            .collect();
+        // Without a fill of its own, the grain goes on whatever the node holds.
+        let over_all = !filled && !noises.is_empty();
+        if over_all {
+            self.canvas.push_blend(BlendMode::default(), 1.0);
         }
         for paint in &node.fills {
             self.fill(pass, node, &shape, transform, paint);
+        }
+        if filled {
+            for noise in &noises {
+                self.grain(&shape.outline.path, transform, shape.rule, noise);
+            }
         }
         if !pass.shadow {
             for effect in &node.effects {
@@ -261,7 +338,86 @@ impl Painter {
         {
             self.stroke(pass, node, &shape, transform, stroke);
         }
+        if over_all {
+            let everything = transform.inverse().transform_rect_bbox(pass.view);
+            for noise in &noises {
+                let onto = BlendMode::new(Mix::Normal, Compose::SrcAtop);
+                self.canvas.push_blend(onto, 1.0);
+                self.grain(&everything.to_path(0.1), transform, Fill::NonZero, noise);
+                self.canvas.pop();
+            }
+            self.canvas.pop();
+        }
         Ok(())
+    }
+
+    /// Blurs or bends what is already there. Like in Figma, only the first such effect counts.
+    fn behind(&mut self, node: &Node, shape: &Form, transform: Affine) -> Result<(), GpuError> {
+        let path = &shape.outline.path;
+        let scale = scale_of(transform);
+        let effect = node.effects.iter().find(|effect| match effect {
+            Effect::BackgroundBlur { radius } => *radius > 0.0,
+            Effect::Glass(_) => true,
+            _ => false,
+        });
+        match effect {
+            Some(Effect::BackgroundBlur { radius }) => {
+                let sigma = (radius / 2.0 * scale) as f32;
+                self.canvas.blur_behind(path, transform, shape.rule, sigma)
+            }
+            Some(Effect::Glass(glass)) => {
+                let within = |value: f64| value.clamp(0.0, 1.0);
+                let depth = glass.depth.max(0.0) * scale;
+                let (across, up) = glass.light_angle.to_radians().sin_cos();
+                let lens = Lens {
+                    depth,
+                    shift: depth * within(glass.refraction),
+                    dispersion: within(glass.dispersion),
+                    light: (across, -up),
+                    strength: within(glass.light_intensity),
+                    rim: (1.5 * scale).max(1.0),
+                    frost: (glass.frost.max(0.0) / 2.0 * scale) as f32,
+                };
+                self.canvas.glass(path, transform, shape.rule, &lens)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn grain(&mut self, path: &BezPath, transform: Affine, rule: Fill, noise: &Noise) {
+        let size = noise.size.clamp(0.1, 1000.0);
+        let cell = size * scale_of(transform);
+        let halvings = (1.0 / cell.max(1e-3)).log2().ceil().clamp(0.0, 8.0) as u32;
+        let key = (noise_name(noise), halvings);
+        let made = self.keep(key, || {
+            let mut tile = noise_tile(noise);
+            premultiply(&mut tile);
+            let specks = NOISE_SIDE >> halvings;
+            Some(if halvings == 0 {
+                tile
+            } else {
+                image::imageops::resize(&tile, specks, specks, FilterType::Triangle)
+            })
+        });
+        let Some((texture, width, _)) = made else {
+            return;
+        };
+        let paint = Image {
+            image: ImageSource::external_texture(texture, TextureRegion::Full, true),
+            sampler: ImageSampler {
+                x_extend: Extend::Repeat,
+                y_extend: Extend::Repeat,
+                // Specks keep their hard edges up close.
+                quality: if cell >= 1.0 {
+                    ImageQuality::Low
+                } else {
+                    ImageQuality::Medium
+                },
+                alpha: 1.0,
+            },
+        };
+        let spread = Affine::scale(size * f64::from(NOISE_SIDE) / f64::from(width));
+        self.canvas.fill_with(path, transform, paint, spread, rule);
     }
 
     fn fill(
@@ -319,7 +475,7 @@ impl Painter {
             ImageFit::Stretch => ratio,
             ImageFit::Tile => (1.0, 1.0),
         };
-        let shown = scale.0.min(scale.1) * transform.determinant().abs().sqrt();
+        let shown = scale.0.min(scale.1) * scale_of(transform);
         let halvings = (1.0 / shown.max(1e-3)).log2().floor().clamp(0.0, 8.0) as u32;
         let Some((texture, width, height)) = self.texture(pass.document, asset, halvings) else {
             return;
@@ -365,35 +521,39 @@ impl Painter {
         asset: &str,
         halvings: u32,
     ) -> Option<(TextureId, u32, u32)> {
-        let key = (asset.to_owned(), halvings);
+        self.keep((asset.to_owned(), halvings), || {
+            let source = document.assets.get(asset)?;
+            let picture = image::load_from_memory(&source.bytes).ok()?;
+            let mut pixels = if halvings == 0 {
+                picture.into_rgba8()
+            } else {
+                let half = |side: u32| (side >> halvings).max(1);
+                let (width, height) = (half(source.width), half(source.height));
+                picture
+                    .resize_exact(width, height, FilterType::Triangle)
+                    .into_rgba8()
+            };
+            premultiply(&mut pixels);
+            Some(pixels)
+        })
+    }
+
+    /// The texture kept under `key`, made on first use from premultiplied pixels.
+    fn keep(
+        &mut self,
+        key: ImageKey,
+        make: impl FnOnce() -> Option<image::RgbaImage>,
+    ) -> Option<(TextureId, u32, u32)> {
         self.used.insert(key.clone());
         if let Some(found) = self.images.get(&key) {
             return Some(*found);
         }
-        let source = document.assets.get(asset)?;
-        let picture = image::load_from_memory(&source.bytes).ok()?;
-        let (width, height) = (
-            (source.width >> halvings).max(1),
-            (source.height >> halvings).max(1),
-        );
-        let mut pixels = if halvings == 0 {
-            picture.into_rgba8()
-        } else {
-            picture
-                .resize_exact(width, height, FilterType::Triangle)
-                .into_rgba8()
-        };
-        for pixel in pixels.pixels_mut() {
-            let alpha = u16::from(pixel[3]);
-            for channel in &mut pixel.0[..3] {
-                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-            }
-        }
+        let pixels = make()?;
         let texture = self.canvas.gpu().upload(&pixels);
         let id = TextureId(self.next_texture);
         self.next_texture += 1;
         self.canvas.bind(id, &texture);
-        let entry = (id, width, height);
+        let entry = (id, pixels.width(), pixels.height());
         self.images.insert(key, entry);
         Some(entry)
     }
@@ -569,6 +729,65 @@ impl Painter {
     }
 }
 
+fn scale_of(transform: Affine) -> f64 {
+    transform.determinant().abs().sqrt()
+}
+
+fn premultiply(pixels: &mut image::RgbaImage) {
+    for pixel in pixels.pixels_mut() {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+}
+
+/// Specks across; the pattern repeats after this many.
+pub(super) const NOISE_SIDE: u32 = 256;
+
+/// Everything that changes the tile, so equal noise shares one texture.
+fn noise_name(noise: &Noise) -> String {
+    let Noise {
+        colors,
+        color,
+        second_color,
+        opacity,
+        density,
+        ..
+    } = noise;
+    format!("noise {colors:?} {color:?} {second_color:?} {opacity} {density}")
+}
+
+/// One speck per pixel. The same settings always give the same specks.
+pub(super) fn noise_tile(noise: &Noise) -> image::RgbaImage {
+    let density = noise.density.clamp(0.0, 1.0);
+    image::RgbaImage::from_fn(NOISE_SIDE, NOISE_SIDE, |x, y| {
+        let bits = scramble(u64::from(y) << 32 | u64::from(x));
+        if (bits & 0xffff) as f64 / 65535.0 > density || density <= 0.0 {
+            return image::Rgba([0; 4]);
+        }
+        let color = match noise.colors {
+            Grain::One => noise.color,
+            Grain::Two if bits & 0x1_0000 == 0 => noise.color,
+            Grain::Two => noise.second_color,
+            Grain::Many => {
+                let [red, green, blue, ..] = (bits >> 24).to_le_bytes();
+                let alpha = (noise.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                Color([red, green, blue, alpha])
+            }
+        };
+        image::Rgba(color.0)
+    })
+}
+
+/// `SplitMix64`'s finisher.
+const fn scramble(value: u64) -> u64 {
+    let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// How far a node's own paint reaches, shadows and strokes included.
 pub(super) fn reach(node: &Node, area: Rect) -> Rect {
     let stroke = node.stroke.as_ref().map_or(0.0, |s| s.width * 2.0);
@@ -580,6 +799,9 @@ pub(super) fn reach(node: &Node, area: Rect) -> Rect {
                 reach.union(area.inflate(margin, margin) + Vec2::new(shadow.x, shadow.y))
             }
             Effect::LayerBlur { radius } => reach.inflate(radius * 1.5, radius * 1.5),
+            Effect::Texture(texture) if !texture.clip => {
+                reach.inflate(texture.radius, texture.radius)
+            }
             _ => reach,
         };
     }
@@ -603,7 +825,7 @@ fn even_corners(node: &Node) -> Option<f64> {
     radii.as_single_radius()
 }
 
-pub(super) fn opaque(document: &Document, node: &Node) -> bool {
+pub fn opaque(document: &Document, node: &Node) -> bool {
     node.opacity >= 1.0
         && node.fills.iter().any(|paint| match paint {
             Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => {

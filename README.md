@@ -18,7 +18,7 @@ Newton is a native design app for mocking up interfaces quickly. There is no acc
 ## What it does
 
 - **Draw:** frames, shapes, text, images, a pen tool, and boolean shapes that stay editable
-- **Style:** gradients, strokes, layer blur, background blur, and shadows that follow any outline, including text
+- **Style:** gradients, strokes, layer blur, background blur, glass, noise, texture, and shadows that follow any outline, including text
 - **Lay out:** auto layout with wrapping, plus edge pinning for ordinary frames
 - **Reuse:** components, variants, saved colors and text styles, and a starter kit of ready components
 - **Prototype:** click, hover, press and delay triggers, overlays, smart animate, and a play window
@@ -36,6 +36,7 @@ To add it to your app launcher:
 
 ```sh
 install -Dm644 assets/newton.desktop ~/.local/share/applications/newton.desktop
+sed -i "s|^Exec=newton|Exec=$(command -v newton)|" ~/.local/share/applications/newton.desktop
 install -Dm644 assets/newton.svg ~/.local/share/icons/hicolor/scalable/apps/newton.svg
 ```
 

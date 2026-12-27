@@ -12,6 +12,9 @@ Common properties: name, x, y, width, height, rotation, visible, opacity (0 to 1
 - fills: "#3478f6", or a list of paints: {"type":"solid","color":"#rrggbbaa"}, {"type":"saved","name":"Brand"}, {"type":"linear","stops":[{"at":0,"color":"#fff"},{"at":1,"color":"#000"}],"from":[0.5,0],"to":[0.5,1]}, {"type":"radial","stops":[...],"center":[0.5,0.5],"radius":0.5}, {"type":"image","asset":"id from import_image","fit":"fill|fit|stretch|tile"}. [] means no fill.
 - stroke: {"paint":"#000","width":1,"align":"inside|center|outside","cap":"butt|round|square","join":"miter|round|bevel","dash":[4,4]}
 - effects: {"type":"drop_shadow","x":0,"y":4,"blur":12,"spread":0,"color":"#00000040"}, "inner_shadow" with the same fields, {"type":"layer_blur","radius":8}, {"type":"background_blur","radius":20} (needs a see-through fill)
+  - {"type":"glass","light_angle":-45,"light_intensity":0.8,"refraction":0.8,"depth":20,"dispersion":0.5,"frost":4}: a lens over what is behind. Light angle 0 comes from above, -45 from the upper left. Needs a see-through fill such as "#ffffff1a" and something behind it to bend. Replaces background_blur; only the first of the two counts.
+  - {"type":"noise","colors":"one|two|many","color":"#00000040","second_color":"#ffffff40","opacity":0.25,"size":1,"density":0.5}: film grain. opacity is for "many" only.
+  - {"type":"texture","size":2,"radius":6,"clip":false}: scatters the edges, like torn paper or chalk. It scatters contents too, so keep text in a separate layer on top.
 - text: {"content":"Hi","style":{"family":"Inter","size":16,"weight":400,"italic":false,"line_height":1.4,"letter_spacing":0,"decoration":"none|underline|strikethrough"},"align":"left|center|right|justify","vertical":"top|middle|bottom","saved_style":"Heading"}. "text":"Hi" also works. Text color is its fills. Text sizes itself unless given a width.
 - path: outline {"d":"SVG path data","view":[width,height]}
 

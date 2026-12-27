@@ -227,6 +227,25 @@ fn effect(new: &mut Effect, old: Effect, t: f64) {
         | (Effect::BackgroundBlur { radius }, Effect::BackgroundBlur { radius: old }) => {
             *radius = mix(old, *radius, t).max(0.0);
         }
+        (Effect::Noise(new), Effect::Noise(old)) if new.colors == old.colors => {
+            new.color = color(old.color, new.color, t);
+            new.second_color = color(old.second_color, new.second_color, t);
+            new.opacity = mix(old.opacity, new.opacity, t);
+            new.size = mix(old.size, new.size, t);
+            new.density = mix(old.density, new.density, t);
+        }
+        (Effect::Texture(new), Effect::Texture(old)) => {
+            new.size = mix(old.size, new.size, t);
+            new.radius = mix(old.radius, new.radius, t).max(0.0);
+        }
+        (Effect::Glass(new), Effect::Glass(old)) => {
+            new.light_angle = mix(old.light_angle, new.light_angle, t);
+            new.light_intensity = mix(old.light_intensity, new.light_intensity, t);
+            new.refraction = mix(old.refraction, new.refraction, t);
+            new.depth = mix(old.depth, new.depth, t);
+            new.dispersion = mix(old.dispersion, new.dispersion, t);
+            new.frost = mix(old.frost, new.frost, t);
+        }
         _ => {}
     }
 }

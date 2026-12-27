@@ -2,13 +2,15 @@
 
 use std::fmt::Write as _;
 
+use std::io::Cursor;
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use vello_gpu::kurbo::{Affine, BezPath, Rect, Shape, Vec2};
 
-use super::painter::{is_box, opaque, reach};
+use super::painter::{NOISE_SIDE, is_box, noise_tile, opaque, reach};
 use crate::document::{
-    Color, Document, Effect, ImageFit, Kind, Node, NodeId, Paint, Problem, Shadow, Stop, Stroke,
-    StrokeAlign, StrokeCap, StrokeJoin, local,
+    Color, Document, Effect, ImageFit, Kind, Node, NodeId, Noise, Paint, Problem, Shadow, Stop,
+    Stroke, StrokeAlign, StrokeCap, StrokeJoin, local,
 };
 use crate::geometry::{Silhouette, box_path, silhouette};
 use crate::layout::text::TextEngine;
@@ -100,10 +102,34 @@ impl Writer<'_> {
             Effect::LayerBlur { radius } if *radius > 0.0 => Some(*radius),
             _ => None,
         });
-        let blur = blur.map(|radius| {
-            let step = format!(r#"<feGaussianBlur stdDeviation="{}"/>"#, radius / 2.0);
-            self.filter(radius * 1.5, &step)
-        });
+        let mut steps = String::new();
+        let mut margin = 0.0;
+        for effect in &node.effects {
+            if let Effect::Texture(texture) = effect
+                && texture.radius > 0.0
+            {
+                let _ = write!(
+                    steps,
+                    r#"<feTurbulence type="fractalNoise" baseFrequency="{}" numOctaves="2" result="grain"/><feDisplacementMap in="SourceGraphic" in2="grain" scale="{}" xChannelSelector="R" yChannelSelector="G"/>"#,
+                    0.5 / texture.size.max(0.1),
+                    texture.radius * 2.0
+                );
+                if texture.clip {
+                    steps.push_str(r#"<feComposite operator="in" in2="SourceGraphic"/>"#);
+                }
+                margin += texture.radius;
+                break;
+            }
+        }
+        if let Some(radius) = blur {
+            let _ = write!(
+                steps,
+                r#"<feGaussianBlur stdDeviation="{}"/>"#,
+                radius / 2.0
+            );
+            margin += radius * 1.5;
+        }
+        let blur = (!steps.is_empty()).then(|| self.filter(margin, &steps));
         let matrix = transform.as_coeffs().map(|v| v.to_string()).join(" ");
         let _ = write!(self.out, r#"<g transform="matrix({matrix})""#);
         if node.opacity < 1.0 {
@@ -135,9 +161,20 @@ impl Writer<'_> {
                 self.out
                     .push_str("<!-- background blur left out: SVG has no equivalent -->");
             }
+            if node.effects.iter().any(|e| matches!(e, Effect::Glass(_))) {
+                self.out
+                    .push_str("<!-- glass left out: SVG has no equivalent -->");
+            }
         }
         for paint in &node.fills {
             self.fill(node, &shape, paint);
+        }
+        if !self.shadow && !node.fills.is_empty() {
+            for effect in &node.effects {
+                if let Effect::Noise(noise) = effect {
+                    self.grain(&shape, noise);
+                }
+            }
         }
         if !self.shadow {
             for effect in &node.effects {
@@ -349,6 +386,27 @@ impl Writer<'_> {
         }
         let _ = write!(self.out, "</{tag}>");
         id
+    }
+
+    // shortcut: grain on a layer without its own fill is left out, wrap it in a mask if asked for
+    fn grain(&mut self, shape: &Silhouette, noise: &Noise) {
+        let mut png = Cursor::new(Vec::new());
+        // Writing a small image to memory can't fail in a way anyone could act on.
+        if noise_tile(noise)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .is_err()
+        {
+            return;
+        }
+        let id = self.fresh();
+        let side = noise.size.max(0.1) * f64::from(NOISE_SIDE);
+        let _ = write!(
+            self.out,
+            r#"<pattern id="n{id}" patternUnits="userSpaceOnUse" width="{side}" height="{side}"><image width="{side}" height="{side}" style="image-rendering:pixelated" href="data:image/png;base64,{}"/></pattern>"#,
+            BASE64_STANDARD.encode(png.into_inner())
+        );
+        let fill = format!(r#"fill="url(#n{id})"{}"#, rule(shape.even_odd));
+        self.path(&shape.path, &fill);
     }
 
     fn image(&mut self, node: &Node, shape: &Silhouette, asset: &str, fit: ImageFit, opacity: f32) {

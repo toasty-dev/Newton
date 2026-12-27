@@ -3,7 +3,7 @@ use glifo::Glyph;
 use parley::{Layout, PositionedLayoutItem};
 use vello_gpu::color::{AlphaColor, Srgb};
 use vello_gpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
-use vello_gpu::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
+use vello_gpu::kurbo::{Affine, BezPath, ParamCurve, Point, Rect, Shape, Stroke, Vec2, flatten};
 use vello_gpu::peniko::{BlendMode, Extend, Fill, ImageQuality, ImageSampler};
 use vello_gpu::{
     ClearSettings, Image, ImageSource, PaintType, RenderOptions, RenderSettings, RenderTarget,
@@ -14,10 +14,15 @@ use vello_gpu::{
 use crate::geometry::decorations;
 
 use super::gpu::{Gpu, GpuError};
+use super::shaders::{Lens, Placed, Shaders};
 
 pub type Color = AlphaColor<Srgb>;
 
 const BACKDROP: TextureId = TextureId(0);
+/// Ids from here up last until the next frame.
+const LENT: u64 = 1 << 40;
+/// Outlines are simplified until they have at most this many straight pieces.
+const MOST_EDGES: usize = 1024;
 
 #[derive(Clone, Debug)]
 enum Layer {
@@ -42,6 +47,19 @@ pub struct Canvas {
     background: Color,
     /// Reuses drawn letters: several times faster, but they snap to whole pixels vertically.
     pub quick_text: bool,
+    shaders: Option<Shaders>,
+    lent: Vec<TextureId>,
+}
+
+/// A drawing put on hold while part of it is drawn separately.
+#[derive(Debug)]
+pub struct Aside {
+    scene: Scene,
+    layers: Vec<Layer>,
+    target: wgpu::Texture,
+    backdrop: Option<wgpu::Texture>,
+    started: bool,
+    background: Color,
 }
 
 impl Canvas {
@@ -69,6 +87,8 @@ impl Canvas {
             started: false,
             background: Color::TRANSPARENT,
             quick_text: false,
+            shaders: None,
+            lent: Vec::new(),
             gpu,
         }
     }
@@ -97,6 +117,9 @@ impl Canvas {
             self.scene.reset();
         }
         self.layers.clear();
+        for id in self.lent.drain(..) {
+            self.bindings.remove(id);
+        }
         self.started = false;
         self.background = background;
         resized
@@ -246,9 +269,127 @@ impl Canvas {
         rule: Fill,
         sigma: f32,
     ) -> Result<(), GpuError> {
-        // Content inside a filter lives in its own buffer, so there is nothing behind it to blur.
-        if self.layers.iter().any(|l| matches!(l, Layer::Filter(..))) {
+        let Some(area) = self.look_behind(path, transform)? else {
             return Ok(());
+        };
+        open(&mut self.scene, &Layer::Clip(path.clone(), transform, rule));
+        self.scene.reset_transform();
+        self.backdrop_blurred(area, Vec2::ZERO, sigma);
+        self.scene.pop_layer();
+        Ok(())
+    }
+
+    /// Fills `path` with everything drawn so far, seen through glass of that shape.
+    pub fn glass(
+        &mut self,
+        path: &BezPath,
+        transform: Affine,
+        rule: Fill,
+        lens: &Lens,
+    ) -> Result<(), GpuError> {
+        let Some(area) = self.look_behind(path, transform)? else {
+            return Ok(());
+        };
+        let view = Rect::new(
+            0.0,
+            0.0,
+            f64::from(self.scene.width()),
+            f64::from(self.scene.height()),
+        );
+        let area = area.expand().intersect(view);
+        let reach = lens.shift.abs() * 1.35 + 1.0;
+        let around = area.inflate(reach, reach).expand().intersect(view);
+        let main = self.set_aside(around.width() as u16, around.height() as u16);
+        self.backdrop_blurred(around, -around.origin().to_vec2(), lens.frost);
+        let behind = self.rejoin(main)?;
+        let edges = edges(&(transform * path.clone()));
+        let shaders = self.shaders.get_or_insert_with(|| Shaders::new(&self.gpu));
+        let seen = shaders.glass(
+            &self.gpu,
+            Placed {
+                texture: &behind,
+                origin: around.origin(),
+            },
+            &edges,
+            lens,
+            (area.origin(), area.width() as u32, area.height() as u32),
+        );
+        self.push_clip(path, transform, rule);
+        self.picture(&seen, area.origin());
+        self.pop();
+        Ok(())
+    }
+
+    /// Starts drawing on a separate, see-through image, leaving the current one as it is.
+    pub fn set_aside(&mut self, width: u16, height: u16) -> Aside {
+        let (width, height) = (width.max(1), height.max(1));
+        Aside {
+            scene: std::mem::replace(&mut self.scene, Scene::new(width, height)),
+            layers: std::mem::take(&mut self.layers),
+            target: std::mem::replace(
+                &mut self.target,
+                self.gpu.texture(width.into(), height.into()),
+            ),
+            backdrop: self.backdrop.take(),
+            started: std::mem::replace(&mut self.started, false),
+            background: std::mem::replace(&mut self.background, Color::TRANSPARENT),
+        }
+    }
+
+    /// Finishes the separate image and returns to the one put on hold, even when that fails.
+    pub fn rejoin(&mut self, main: Aside) -> Result<wgpu::Texture, GpuError> {
+        let finished = self.finish();
+        self.scene = main.scene;
+        self.layers = main.layers;
+        self.backdrop = main.backdrop;
+        self.started = main.started;
+        self.background = main.background;
+        let drawn = std::mem::replace(&mut self.target, main.target);
+        // The separate image may have had a backdrop of its own.
+        if let Some(backdrop) = &self.backdrop {
+            self.bindings.insert(
+                BACKDROP,
+                backdrop.create_view(&wgpu::TextureViewDescriptor::default()),
+            );
+        }
+        finished.map(|()| drawn)
+    }
+
+    /// Scatters the pixels of a layer whose own coordinates `transform` maps to the canvas.
+    pub fn roughen(
+        &mut self,
+        layer: &wgpu::Texture,
+        origin: Point,
+        transform: Affine,
+        grain: (f64, f64),
+    ) -> wgpu::Texture {
+        let shaders = self.shaders.get_or_insert_with(|| Shaders::new(&self.gpu));
+        let layer = Placed {
+            texture: layer,
+            origin,
+        };
+        shaders.roughen(&self.gpu, layer, transform, grain)
+    }
+
+    /// Draws a texture pixel for pixel, with its top left at `origin`.
+    pub fn picture(&mut self, texture: &wgpu::Texture, origin: Point) {
+        let id = TextureId(LENT + self.lent.len() as u64);
+        self.lent.push(id);
+        self.bind(id, texture);
+        let size = (f64::from(texture.width()), f64::from(texture.height()));
+        self.scene.reset_transform();
+        self.scene.set_paint(whole(id));
+        self.scene
+            .set_paint_transform(Affine::translate(origin.to_vec2()));
+        self.scene.fill_rect(&Rect::from_origin_size(origin, size));
+        self.scene.reset_paint_transform();
+    }
+
+    /// Sends what is drawn so far to the backdrop. Returns the part of the canvas `path` covers.
+    fn look_behind(&mut self, path: &BezPath, transform: Affine) -> Result<Option<Rect>, GpuError> {
+        // Content inside a filter lives in its own buffer, so there is nothing behind it to see.
+        if self.layers.iter().any(|l| matches!(l, Layer::Filter(..))) {
+            return Ok(None);
         }
         let (width, height) = (
             f64::from(self.scene.width()),
@@ -257,7 +398,7 @@ impl Canvas {
         let view = Rect::new(0.0, 0.0, width, height);
         let area = (transform * path.clone()).bounding_box().intersect(view);
         if area.width() <= 0.0 || area.height() <= 0.0 {
-            return Ok(());
+            return Ok(None);
         }
         for _ in &self.layers {
             self.scene.pop_layer();
@@ -268,24 +409,23 @@ impl Canvas {
         for layer in &self.layers {
             open(&mut self.scene, layer);
         }
-        open(&mut self.scene, &Layer::Clip(path.clone(), transform, rule));
-        self.scene.reset_transform();
-        self.scene.push_filter_layer(blur(sigma));
-        self.scene.set_paint(Image {
-            image: ImageSource::external_texture(BACKDROP, TextureRegion::Full, true),
-            sampler: ImageSampler {
-                x_extend: Extend::Pad,
-                y_extend: Extend::Pad,
-                quality: ImageQuality::Low,
-                alpha: 1.0,
-            },
-        });
+        Ok(Some(area))
+    }
+
+    /// Draws `area` of the backdrop, blurred and moved by `shift`.
+    fn backdrop_blurred(&mut self, area: Rect, shift: Vec2, sigma: f32) {
+        if sigma > 0.0 {
+            self.scene.push_filter_layer(blur(sigma));
+        }
+        self.scene.set_paint(whole(BACKDROP));
+        self.scene.set_paint_transform(Affine::translate(shift));
         // Reaching past the edge repeats border pixels, so the blur doesn't fade there.
         let reach = f64::from(sigma) * 3.0 + 1.0;
-        self.scene.fill_rect(&area.inflate(reach, reach));
-        self.scene.pop_layer();
-        self.scene.pop_layer();
-        Ok(())
+        self.scene.fill_rect(&(area.inflate(reach, reach) + shift));
+        self.scene.reset_paint_transform();
+        if sigma > 0.0 {
+            self.scene.pop_layer();
+        }
     }
 
     /// Draws whatever is pending into the target.
@@ -350,6 +490,43 @@ impl Canvas {
         self.gpu.queue.submit([encoder.finish()]);
         self.started = true;
         Ok(())
+    }
+}
+
+/// Paints with a whole texture, repeating its border beyond it.
+fn whole(id: TextureId) -> Image {
+    Image {
+        image: ImageSource::external_texture(id, TextureRegion::Full, true),
+        sampler: ImageSampler {
+            x_extend: Extend::Pad,
+            y_extend: Extend::Pad,
+            quality: ImageQuality::Low,
+            alpha: 1.0,
+        },
+    }
+}
+
+/// The straight pieces of an outline.
+fn edges(path: &BezPath) -> Vec<[f32; 4]> {
+    let mut tolerance = 0.1;
+    loop {
+        let mut flat = BezPath::new();
+        flatten(path, tolerance, |element| flat.push(element));
+        let edges: Vec<[f32; 4]> = flat
+            .segments()
+            .map(|piece| {
+                let (a, b) = (piece.start(), piece.end());
+                [a.x, a.y, b.x, b.y].map(|v| v as f32)
+            })
+            .collect();
+        if edges.len() <= MOST_EDGES || tolerance > 50.0 {
+            return if edges.is_empty() {
+                vec![[0.0; 4]]
+            } else {
+                edges
+            };
+        }
+        tolerance *= 2.0;
     }
 }
 

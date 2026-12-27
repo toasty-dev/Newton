@@ -216,6 +216,7 @@ pub fn dropdown<T: Clone + PartialEq>(
     let mut picked = None;
     eframe::egui::ComboBox::from_id_salt(salt)
         .width(width)
+        .height(320.0)
         .truncate()
         .icon(|ui, area, _, _| {
             ui.painter().text(

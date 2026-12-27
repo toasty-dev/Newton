@@ -9,9 +9,10 @@ use vello_gpu::kurbo::{Affine, BezPath, Point, Vec2};
 use super::Imported;
 use crate::document::{
     Action, Align, AutoLayout, BooleanOperation, Color, DEEPEST, Decoration, Direction, Distribute,
-    Document, Easing, Edge, Effect, Field, ImageFit, Interaction, Kind, Node, NodeId, Outline,
-    Paint, Pin, Problem, Shadow, Sizing, Stop, Stroke, StrokeAlign, StrokeCap, StrokeJoin, Text,
-    TextAlign, TextStyle, TextVertical, Transition, TransitionKind, Trigger, local, problem,
+    Document, Easing, Edge, Effect, Field, Glass, Grain, ImageFit, Interaction, Kind, Node, NodeId,
+    Noise, Outline, Paint, Pin, Problem, Shadow, Sizing, Stop, Stroke, StrokeAlign, StrokeCap,
+    StrokeJoin, Text, TextAlign, TextStyle, TextVertical, Texture, Transition, TransitionKind,
+    Trigger, local, problem,
 };
 
 const FARTHEST: f64 = 1e6;
@@ -499,10 +500,45 @@ impl<'a> Converter<'a> {
             "INNER_SHADOW" => Some(Effect::InnerShadow(shadow())),
             "LAYER_BLUR" => Some(Effect::LayerBlur { radius }),
             "BACKGROUND_BLUR" => Some(Effect::BackgroundBlur { radius }),
+            "NOISE" => {
+                if odd_blend(json) {
+                    self.note("blend mode was left out", "blend modes were left out");
+                }
+                let plain = Noise::default();
+                Some(Effect::Noise(Noise {
+                    colors: match word(&json["noiseType"]) {
+                        "DUOTONE" => Grain::Two,
+                        "MULTITONE" => Grain::Many,
+                        _ => Grain::One,
+                    },
+                    color: color(&json["color"], 1.0),
+                    second_color: color(&json["secondaryColor"], 1.0),
+                    opacity: num(&json["opacity"]).unwrap_or(plain.opacity),
+                    size: num(&json["noiseSize"]).unwrap_or(plain.size),
+                    density: num(&json["density"]).unwrap_or(plain.density),
+                }))
+            }
+            "TEXTURE" => Some(Effect::Texture(Texture {
+                size: num(&json["noiseSize"]).unwrap_or_else(|| Texture::default().size),
+                radius,
+                clip: json["clipToShape"].as_bool().unwrap_or(false),
+            })),
+            "GLASS" => {
+                let plain = Glass::default();
+                let get = |key: &str, or: f64| num(&json[key]).unwrap_or(or);
+                Some(Effect::Glass(Glass {
+                    light_angle: get("lightAngle", plain.light_angle),
+                    light_intensity: get("lightIntensity", plain.light_intensity),
+                    refraction: get("refraction", plain.refraction),
+                    depth: get("depth", plain.depth),
+                    dispersion: get("dispersion", plain.dispersion),
+                    frost: radius,
+                }))
+            }
             _ => {
                 self.note(
-                    "noise or texture effect was left out",
-                    "noise or texture effects were left out",
+                    "effect of a kind Newton doesn't have was left out",
+                    "effects of kinds Newton doesn't have were left out",
                 );
                 None
             }
