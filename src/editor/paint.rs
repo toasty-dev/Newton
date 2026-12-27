@@ -424,7 +424,7 @@ fn angle(from: [f64; 2], to: [f64; 2]) -> f64 {
 /// End points that reach the box's corners at any angle.
 fn along(degrees: f64) -> ([f64; 2], [f64; 2]) {
     let (sine, cosine) = degrees.to_radians().sin_cos();
-    let half = (sine.abs() + cosine.abs()) / 2.0;
+    let half = f64::midpoint(sine.abs(), cosine.abs());
     let tidy = |value: f64| (value * 1e4).round() / 1e4;
     (
         [tidy(0.5 - cosine * half), tidy(0.5 - sine * half)],

@@ -101,12 +101,9 @@ pub fn interact(ui: &Ui, area: Area, state: &mut State, workspace: &mut Workspac
 fn fit(state: &mut State, workspace: &Workspace) {
     let document = workspace.session.document();
     let children = document.node(workspace.page).map(|page| &page.children);
-    match children.and_then(|children| document.bounds_of(children)) {
-        Some(area) => state.view.show(area, 1.0),
-        None => {
-            state.view.zoom = 1.0;
-            state.view.origin = Point::ZERO;
-        }
+    if let Some(area) = children.and_then(|children| document.bounds_of(children)) { state.view.show(area, 1.0) } else {
+        state.view.zoom = 1.0;
+        state.view.origin = Point::ZERO;
     }
 }
 
@@ -457,50 +454,47 @@ fn begin(ui: &Ui, state: &mut State, workspace: &mut Workspace, origin: Pos2, he
     }
     let backdrop =
         picked.is_some_and(|id| !on_label && !ids.contains(&id) && is_screen(&document, id));
-    match picked.filter(|_| !backdrop) {
-        Some(id) => {
-            let mut ids = ids;
-            if !ids.contains(&id) {
-                ids = if held.shift {
-                    [ids, vec![id]].concat()
-                } else {
-                    vec![id]
-                };
-                state.select(workspace, ids.clone());
-            }
-            // Parts of an instance sit where their component puts them.
-            if ids
-                .iter()
-                .any(|id| document.node(*id).is_none_or(|node| node.source.is_some()))
-            {
+    if let Some(id) = picked.filter(|_| !backdrop) {
+        let mut ids = ids;
+        if !ids.contains(&id) {
+            ids = if held.shift {
+                [ids, vec![id]].concat()
+            } else {
+                vec![id]
+            };
+            state.select(workspace, ids.clone());
+        }
+        // Parts of an instance sit where their component puts them.
+        if ids
+            .iter()
+            .any(|id| document.node(*id).is_none_or(|node| node.source.is_some()))
+        {
+            return;
+        }
+        if held.alt {
+            let copies = workspace
+                .session
+                .edit_merged("change", |document| document.duplicate(&ids));
+            let Some(copies) = state.attempt(copies) else {
                 return;
-            }
-            if held.alt {
-                let copies = workspace
-                    .session
-                    .edit_merged("change", |document| document.duplicate(&ids));
-                let Some(copies) = state.attempt(copies) else {
-                    return;
-                };
-                state.select(workspace, copies.clone());
-                ids = copies;
-            } else {
-                workspace.session.end_merge();
-            }
-            state.gesture = change(workspace, What::Move { ids });
-        }
-        None => {
-            let kept = if held.shift {
-                workspace.selection.clone()
-            } else {
-                Vec::new()
             };
-            state.gesture = Gesture::Marquee {
-                from,
-                to: from,
-                kept,
-            };
+            state.select(workspace, copies.clone());
+            ids = copies;
+        } else {
+            workspace.session.end_merge();
         }
+        state.gesture = change(workspace, What::Move { ids });
+    } else {
+        let kept = if held.shift {
+            workspace.selection.clone()
+        } else {
+            Vec::new()
+        };
+        state.gesture = Gesture::Marquee {
+            from,
+            to: from,
+            kept,
+        };
     }
 }
 

@@ -82,7 +82,7 @@ impl Drop for Picture {
     }
 }
 
-pub fn ink(color: Color) -> Ink {
+pub const fn ink(color: Color) -> Ink {
     let [red, green, blue, alpha] = color.0;
     Ink::from_rgba8(red, green, blue, alpha)
 }
