@@ -112,21 +112,130 @@ Newton is developed on Linux. The Windows and macOS builds have had little use s
 
 ## Use it with an agent
 
-`newton mcp` is an MCP server over stdio. For Claude Code:
+`newton mcp` is an MCP server that gives an agent every tool in Newton. Your MCP client starts it for you, so there is nothing to keep running.
+
+### 1. Add Newton to your PATH
+
+<details open>
+<summary>Linux</summary>
+
+`cargo install` puts Newton in `~/.cargo/bin`, which rustup normally adds to your `PATH`. If `command -v newton` prints nothing, run the line for your shell:
 
 ```sh
-claude mcp add --scope user newton -- newton mcp
+# Bash
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.bashrc
+
+# Zsh
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc
+
+# Fish
+fish_add_path ~/.cargo/bin
 ```
 
-For other clients:
+For the prebuilt archive, run this in the extracted folder. If `~/.local/bin` is not on your `PATH`, add it the same way.
+
+```sh
+install -Dm755 newton ~/.local/bin/newton
+```
+
+</details>
+
+<details>
+<summary>Windows</summary>
+
+Move `newton.exe` to a permanent folder, open PowerShell in that folder and run:
+
+```powershell
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+[Environment]::SetEnvironmentVariable('Path', "$path;$PWD", 'User')
+```
+
+If you built from source, Newton is in `%USERPROFILE%\.cargo\bin`, which rustup already adds.
+
+</details>
+
+<details>
+<summary>macOS</summary>
+
+With **Newton** in Applications, link its program into a folder that is already on your `PATH`:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -sf /Applications/Newton.app/Contents/MacOS/newton /usr/local/bin/newton
+```
+
+If you built from source, Newton is in `~/.cargo/bin`. If `command -v newton` prints nothing, run:
+
+```sh
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc
+```
+
+</details>
+
+Open a new terminal, then check the result with `command -v newton`, or `Get-Command newton` in PowerShell. Restart your MCP client so it sees the change.
+
+### 2. Add the server to your client
+
+| Client | Add for every project | Check |
+| --- | --- | --- |
+| Claude Code | `claude mcp add --scope user newton -- newton mcp` | `claude mcp list` |
+| Codex | `codex mcp add newton -- newton mcp` | `codex mcp list`, or `/mcp` in a session |
+| OpenCode | `opencode mcp add --global newton -- newton mcp` | `opencode mcp list` |
+
+<details>
+<summary>Edit the configuration by hand</summary>
+
+**Codex**, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.newton]
+command = "newton"
+args = ["mcp"]
+```
+
+**OpenCode**, in `~/.config/opencode/opencode.json`:
 
 ```json
-{ "mcpServers": { "newton": { "command": "newton", "args": ["mcp"] } } }
+{
+  "mcp": {
+    "servers": {
+      "newton": { "type": "local", "command": ["newton", "mcp"] }
+    }
+  }
+}
 ```
 
-If `newton` is not on your `PATH`, use its full path. On macOS that is `/Applications/Newton.app/Contents/MacOS/newton`.
+**Most other clients**, including a Claude Code project's `.mcp.json`:
 
-Edits to a design that is open in the app appear live and can be undone. Otherwise the agent works on the file directly. The `screenshot` tool shows agents the same rendering you see.
+```json
+{
+  "mcpServers": {
+    "newton": { "command": "newton", "args": ["mcp"] }
+  }
+}
+```
+
+</details>
+
+Start a new session in your client to load the tools.
+
+### 3. Ask for a design
+
+Open a design in Newton and ask your agent for something like "Add a settings screen that matches this one". Edits appear live and can be undone. An agent can also create a design or edit a closed one if you give it the path to a `.newton` file.
+
+| Tools | What an agent can do |
+| --- | --- |
+| Inspect | Read layers, the current selection, components, styles and fonts, and take screenshots |
+| Draw | Create, change, move, group and delete layers, combine shapes, and import images and SVG |
+| Reuse | Build components, variants and saved styles, or add the starter kit |
+| Prototype | Link screens with triggers and animations |
+| Finish | Export PNG and SVG, undo and redo |
+
+### If it doesn't connect
+
+- **The client can't find `newton`:** desktop apps often ignore the `PATH` set in your shell. Use the full path instead, which `command -v newton` prints, or `(Get-Command newton).Source` in PowerShell. In JSON, write Windows paths with double backslashes.
+- **The agent doesn't see your open design:** run Newton and the MCP client as the same user on the same machine, outside containers.
+- **Screenshots or PNG exports fail:** the server draws on the graphics card, so it needs a working Vulkan, Direct3D 12 or Metal driver.
 
 ## Import from Figma
 
