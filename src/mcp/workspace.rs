@@ -42,6 +42,11 @@ impl Workspace {
         Arc::ptr_eq(&self.saved, self.session.document())
     }
 
+    /// Notes that a copy written in the background reached the file.
+    pub fn mark_saved(&mut self, written: Arc<Document>) {
+        self.saved = written;
+    }
+
     pub fn save(&mut self) -> Result<(), Problem> {
         let Some(path) = self.path.clone() else {
             return problem("this document has no file yet");

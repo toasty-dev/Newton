@@ -1,9 +1,12 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let result = match std::env::args().nth(1).as_deref() {
-        Some("mcp") => newton::mcp::server::run(),
-        _ => Ok(()),
+    let first = std::env::args_os().nth(1);
+    let result = if first.as_deref() == Some("mcp".as_ref()) {
+        newton::mcp::server::run()
+    } else {
+        newton::editor::run(first.map(PathBuf::from))
     };
     if let Err(problem) = result {
         eprintln!("newton: {problem}");

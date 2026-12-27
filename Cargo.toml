@@ -7,6 +7,7 @@ description = "A local, native UI design tool with built-in MCP"
 license = "MIT"
 
 [dependencies]
+rfd = "0.18"
 base64 = "0.23"
 glifo = { version = "0.6", default-features = false }
 i_overlay = { version = "9.5", default-features = false }
