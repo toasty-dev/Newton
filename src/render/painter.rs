@@ -557,7 +557,7 @@ impl Painter {
 }
 
 /// How far a node's own paint reaches, shadows and strokes included.
-fn reach(node: &Node, area: Rect) -> Rect {
+pub(super) fn reach(node: &Node, area: Rect) -> Rect {
     let stroke = node.stroke.as_ref().map_or(0.0, |s| s.width * 2.0);
     let mut reach = area.inflate(stroke, stroke);
     for effect in &node.effects {
@@ -573,7 +573,7 @@ fn reach(node: &Node, area: Rect) -> Rect {
     reach
 }
 
-const fn is_box(node: &Node) -> bool {
+pub(super) const fn is_box(node: &Node) -> bool {
     node.kind.is_frame() || matches!(node.kind, Kind::Rectangle | Kind::Ellipse)
 }
 
@@ -590,7 +590,7 @@ fn even_corners(node: &Node) -> Option<f64> {
     radii.as_single_radius()
 }
 
-fn opaque(document: &Document, node: &Node) -> bool {
+pub(super) fn opaque(document: &Document, node: &Node) -> bool {
     node.opacity >= 1.0
         && node.fills.iter().any(|paint| match paint {
             Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => {
