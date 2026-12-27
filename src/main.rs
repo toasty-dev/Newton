@@ -27,7 +27,10 @@ impl eframe::App for App {
             .write()
             .update_egui_texture_from_wgpu_texture(
                 &state.device,
-                &self.canvas.target().create_view(&eframe::wgpu::TextureViewDescriptor::default()),
+                &self
+                    .canvas
+                    .target()
+                    .create_view(&eframe::wgpu::TextureViewDescriptor::default()),
                 eframe::wgpu::FilterMode::Nearest,
                 self.texture,
             );
@@ -48,7 +51,9 @@ fn main() -> eframe::Result {
             let canvas = Canvas::new(gpu, 64, 64);
             let texture = state.renderer.write().register_native_texture(
                 &state.device,
-                &canvas.target().create_view(&eframe::wgpu::TextureViewDescriptor::default()),
+                &canvas
+                    .target()
+                    .create_view(&eframe::wgpu::TextureViewDescriptor::default()),
                 eframe::wgpu::FilterMode::Nearest,
             );
             Ok(Box::new(App { canvas, texture }))
