@@ -115,10 +115,10 @@ pub fn is_screen(document: &Document, id: NodeId) -> bool {
 /// One level further in than the current selection, for double clicks.
 pub fn deeper(chain: &[NodeId], selection: &[NodeId]) -> Option<NodeId> {
     let at = chain.iter().rposition(|id| selection.contains(id));
-    match at {
-        Some(place) => chain.get(place + 1).copied(),
-        None => chain.first().copied(),
-    }
+    at.map_or_else(
+        || chain.first().copied(),
+        |place| chain.get(place + 1).copied(),
+    )
 }
 
 /// The innermost frame under a point that new or dragged nodes can go into.

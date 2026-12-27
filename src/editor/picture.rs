@@ -5,7 +5,7 @@ use eframe::egui_wgpu::RenderState;
 use eframe::wgpu::{FilterMode, TextureViewDescriptor};
 use vello_gpu::kurbo::Affine;
 
-use crate::document::{Color, Document, Kind, NodeId};
+use crate::document::{Color, Document, Kind, NodeId, Problem};
 use crate::layout::text::TextEngine;
 use crate::render::canvas::Color as Ink;
 use crate::render::gpu::{Gpu, GpuError};
@@ -13,13 +13,17 @@ use crate::render::painter::Painter;
 
 pub struct Picture {
     state: RenderState,
-    pub painter: Painter,
+    painter: Painter,
     pub texture: TextureId,
     /// What the texture shows now, so unchanged frames cost nothing.
     shown: Option<Vec<u64>>,
 }
 
 impl Picture {
+    pub const fn gpu(&self) -> &Gpu {
+        self.painter.canvas.gpu()
+    }
+
     pub fn new(state: &RenderState) -> Self {
         let gpu = Gpu {
             device: state.device.clone(),
@@ -73,6 +77,20 @@ impl Picture {
             );
         self.shown = Some(key);
         Ok(())
+    }
+
+    /// Draws some nodes to an image. This borrows the texture, so the next frame redraws it.
+    pub fn snapshot(
+        &mut self,
+        document: &Document,
+        text: &mut TextEngine,
+        ids: &[NodeId],
+        scale: f64,
+    ) -> Result<image::RgbaImage, Problem> {
+        self.shown = None;
+        self.painter
+            .snapshot(document, text, ids, scale)
+            .map_err(|e| Problem(e.0))
     }
 }
 

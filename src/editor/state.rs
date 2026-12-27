@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{Pos2, Rect as Area, Vec2 as Shift};
+use eframe::egui::{Pos2, Rect as Area, TextureHandle, Vec2 as Shift};
 use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
 
 use super::pen::Pen;
@@ -112,7 +111,6 @@ pub struct Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     Home,
-    Open(PathBuf),
     PickFile,
     Save,
     SaveAs,
@@ -128,7 +126,6 @@ pub enum Request {
 }
 
 /// Everything about the editor that isn't part of the document.
-#[derive(Debug)]
 pub struct State {
     pub tool: Tool,
     pub mode: Mode,
@@ -147,6 +144,10 @@ pub struct State {
     pub clipboard: Fragment,
     pub notice: Option<Notice>,
     pub requests: Vec<Request>,
+    /// Small pictures of components, with the revision each was drawn at.
+    pub previews: HashMap<NodeId, (u64, TextureHandle)>,
+    /// Components on screen whose picture is missing or old.
+    pub outdated: Vec<NodeId>,
 }
 
 impl Default for State {
@@ -171,6 +172,8 @@ impl Default for State {
             clipboard: Fragment::default(),
             notice: None,
             requests: Vec::new(),
+            previews: HashMap::new(),
+            outdated: Vec::new(),
         }
     }
 }

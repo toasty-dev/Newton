@@ -45,12 +45,10 @@ pub mod icon {
     pub const LOCK_OPEN: char = '\u{e10c}';
     pub const DOWN: char = '\u{e06d}';
     pub const RIGHT: char = '\u{e06f}';
-    pub const TRASH: char = '\u{e18e}';
     pub const COMPONENT: char = '\u{e2ad}';
     pub const INSTANCE: char = '\u{e2d2}';
     pub const VARIANTS: char = '\u{e4ff}';
     pub const FILE: char = '\u{e0c0}';
-    pub const FOLDER: char = '\u{e247}';
     pub const GROUP: char = '\u{e464}';
     pub const UNITE: char = '\u{e65a}';
     pub const SUBTRACT: char = '\u{e659}';
@@ -76,22 +74,15 @@ pub mod icon {
     pub const UNDERLINE: char = '\u{e19a}';
     pub const STRIKE: char = '\u{e177}';
     pub const ITALIC: char = '\u{e0fb}';
-    pub const LINK: char = '\u{e102}';
     pub const UNLINK: char = '\u{e19c}';
     pub const SIDES: char = '\u{e245}';
     pub const PHONE: char = '\u{e163}';
     pub const TABLET: char = '\u{e17e}';
     pub const DESKTOP: char = '\u{e11d}';
     pub const LAYOUT: char = '\u{e435}';
-    pub const SWATCH: char = '\u{e59f}';
     pub const BACK: char = '\u{e048}';
     pub const RESTART: char = '\u{e149}';
     pub const CLOSE: char = '\u{e1b2}';
-    pub const CHECK: char = '\u{e06c}';
-    pub const SEARCH: char = '\u{e151}';
-    pub const DOWNLOAD: char = '\u{e0b2}';
-    pub const MORE: char = '\u{e0b6}';
-    pub const FLIP: char = '\u{e411}';
 }
 
 pub fn icon_font(size: f32) -> FontId {

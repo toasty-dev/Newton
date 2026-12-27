@@ -101,7 +101,9 @@ pub fn interact(ui: &Ui, area: Area, state: &mut State, workspace: &mut Workspac
 fn fit(state: &mut State, workspace: &Workspace) {
     let document = workspace.session.document();
     let children = document.node(workspace.page).map(|page| &page.children);
-    if let Some(area) = children.and_then(|children| document.bounds_of(children)) { state.view.show(area, 1.0) } else {
+    if let Some(area) = children.and_then(|children| document.bounds_of(children)) {
+        state.view.show(area, 1.0);
+    } else {
         state.view.zoom = 1.0;
         state.view.origin = Point::ZERO;
     }
@@ -192,7 +194,6 @@ fn point(ui: &Ui, response: &Response, state: &mut State, workspace: &mut Worksp
     let Some(at) = pointer else { return };
     let place = state.view.to_page(at);
     let hovering = response.hovered() && matches!(state.gesture, Gesture::None);
-    state.hovered = None;
     if hovering && state.tool == Tool::Select {
         let handle = handle_at(state, workspace, at);
         if let Some(handle) = handle {
@@ -595,27 +596,7 @@ fn apply(
                 document.update(id, |node| set_line(node, into * from, into * to))
             })
         }
-        What::Rotate { ids, center } => {
-            let turn = (at - center).atan2() - (change.from - center).atan2();
-            let mut degrees = turn.to_degrees();
-            if let ([id], false) = (ids.as_slice(), held.command) {
-                let own = start.get(*id)?.rotation;
-                let step = if held.shift { 15.0 } else { 1.0 };
-                degrees = ((own + degrees) / step).round() * step - own;
-            }
-            workspace.session.edit_merged("change", |document| {
-                document.clone_from(&start);
-                let spin = Affine::rotate_about(degrees.to_radians(), center);
-                for id in &ids {
-                    let middle = spin * middle(&start, *id);
-                    document.update(*id, |node| {
-                        node.rotation = wrapped(node.rotation + degrees);
-                    })?;
-                    center_on(document, *id, middle)?;
-                }
-                Ok(())
-            })
-        }
+        What::Rotate { ids, center } => rotate(workspace, change, (&ids, center), at, held),
         What::Draw { kind, parent } => {
             let targets = snap::targets(&start, parent, &[]);
             let line_up = |point: Point| {
@@ -642,6 +623,35 @@ fn apply(
             Ok(())
         }
     }
+}
+
+fn rotate(
+    workspace: &mut Workspace,
+    change: &Change,
+    (ids, center): (&[NodeId], Point),
+    at: Point,
+    held: Keys,
+) -> Result<(), Problem> {
+    let start = Arc::clone(&change.start);
+    let turn = (at - center).atan2() - (change.from - center).atan2();
+    let mut degrees = turn.to_degrees();
+    if let ([id], false) = (ids, held.command) {
+        let own = start.get(*id)?.rotation;
+        let step = if held.shift { 15.0 } else { 1.0 };
+        degrees = ((own + degrees) / step).round() * step - own;
+    }
+    workspace.session.edit_merged("change", |document| {
+        document.clone_from(&start);
+        let spin = Affine::rotate_about(degrees.to_radians(), center);
+        for id in ids {
+            let middle = spin * middle(&start, *id);
+            document.update(*id, |node| {
+                node.rotation = wrapped(node.rotation + degrees);
+            })?;
+            center_on(document, *id, middle)?;
+        }
+        Ok(())
+    })
 }
 
 fn wrapped(degrees: f64) -> f64 {
@@ -834,8 +844,8 @@ fn resized(
 }
 
 /// Grows a side of a box to a size while the opposite side stays put.
-fn keep(side: i8, low: f64, high: f64, size: f64) -> (f64, f64) {
-    match side {
+fn keep(edge: i8, low: f64, high: f64, size: f64) -> (f64, f64) {
+    match edge {
         -1 => (high - size, high),
         1 => (low, low + size),
         _ => {

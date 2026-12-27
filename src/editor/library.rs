@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, CursorIcon, Frame, Id, Margin, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align2, CursorIcon, Frame, Id, Image, Margin, Pos2, Rect, Response, Role, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 
 use super::commands::Command;
@@ -141,13 +141,28 @@ fn card(
         ui.painter()
             .rect_stroke(picture, theme::ROUND, ring, StrokeKind::Inside);
     }
-    ui.painter().text(
-        picture.center(),
-        Align2::CENTER_CENTER,
-        kind_icon(node),
-        theme::icon_font(22.0),
-        kind_color(node.kind),
-    );
+    // A set shows its first variant; all of them would be too small to tell apart.
+    let shown = state.previews.get(&entry.source);
+    if shown.is_none_or(|(revision, _)| *revision != workspace.session.revision())
+        && ui.is_rect_visible(picture)
+    {
+        state.outdated.push(entry.source);
+    }
+    if let Some((_, texture)) = shown {
+        let have = texture.resolution_vec2();
+        let room = picture.shrink(10.0);
+        let fit = (room.size() / have).min_elem().min(1.0);
+        Image::from_texture(texture)
+            .paint_at(ui, Rect::from_center_size(room.center(), have * fit));
+    } else {
+        ui.painter().text(
+            picture.center(),
+            Align2::CENTER_CENTER,
+            kind_icon(node),
+            theme::icon_font(22.0),
+            kind_color(node.kind),
+        );
+    }
     truncated(
         ui.painter(),
         pos2(area.left() + 2.0, area.bottom() - 9.0),

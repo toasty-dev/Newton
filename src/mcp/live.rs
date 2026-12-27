@@ -3,8 +3,11 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
@@ -20,6 +23,9 @@ use crate::render::gpu::Gpu;
 
 /// Room for embedded images, while a runaway client still can't use up the memory.
 const LARGEST_MESSAGE: u64 = 128 * 1024 * 1024;
+
+/// How long a silent client may keep the others waiting.
+const STALLED: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
 struct Request {
@@ -40,21 +46,32 @@ pub struct Opened {
     pub file: Option<PathBuf>,
 }
 
-/// Removes its socket when the app closes.
+/// Stops listening and removes its socket when dropped.
 #[derive(Debug)]
-pub struct Door(PathBuf);
+pub struct Door {
+    path: PathBuf,
+    closed: Arc<AtomicBool>,
+    listener: Option<JoinHandle<()>>,
+}
 
 impl Drop for Door {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        self.closed.store(true, Ordering::Release);
+        // The listener only looks up when someone knocks.
+        let knocked = UnixStream::connect(&self.path).is_ok();
+        let _ = std::fs::remove_file(&self.path);
+        // A thread still holding the GPU while the process exits crashes NVIDIA's driver.
+        if let Some(listener) = self.listener.take().filter(|_| knocked) {
+            let _ = listener.join();
+        }
     }
 }
 
-/// Answers agents on background threads, so it works even while the window is hidden.
+/// Answers agents on a background thread, so it works even while the window is hidden.
 pub fn listen(
-    workspace: Arc<Mutex<Workspace>>,
+    workspace: &Arc<Mutex<Workspace>>,
     gpu: Gpu,
-    changed: impl Fn() + Send + Sync + 'static,
+    changed: impl Fn() + Send + 'static,
 ) -> Result<Door, Problem> {
     let path = runtime_folder()?.join(format!("app-{}.sock", std::process::id()));
     let failed = |e: std::io::Error| Problem(format!("agents can't connect: {e}"));
@@ -62,15 +79,32 @@ pub fn listen(
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).map_err(failed)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
-    let changed = Arc::new(changed);
-    std::thread::spawn(move || {
+    let closed = Arc::new(AtomicBool::new(false));
+    let shut = Arc::clone(&closed);
+    // Holding the workspace itself here would keep a closed design's file locked.
+    let workspace = Arc::downgrade(workspace);
+    let listener = std::thread::spawn(move || {
+        let mut studio = Studio::sharing(gpu.clone());
         for stream in listener.incoming().flatten() {
-            let (workspace, changed) = (Arc::clone(&workspace), Arc::clone(&changed));
-            let mut studio = Studio::sharing(gpu.clone());
-            std::thread::spawn(move || answer(&stream, &workspace, &mut studio, &*changed));
+            let open = workspace.upgrade();
+            let Some(workspace) = open.filter(|_| !shut.load(Ordering::Acquire)) else {
+                break;
+            };
+            let _ = stream.set_read_timeout(Some(STALLED));
+            let _ = stream.set_write_timeout(Some(STALLED));
+            let answered = catch_unwind(AssertUnwindSafe(|| {
+                answer(&stream, &workspace, &mut studio, &changed);
+            }));
+            if answered.is_err() {
+                studio = Studio::sharing(gpu.clone());
+            }
         }
     });
-    Ok(Door(path))
+    Ok(Door {
+        path,
+        closed,
+        listener: Some(listener),
+    })
 }
 
 fn answer(

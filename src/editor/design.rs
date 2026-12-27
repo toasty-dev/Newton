@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align as Side, Button, Layout, Popup, ScrollArea, Sense, Stroke, TextEdit, Ui,
-    vec2,
+    self, Align as Side, Button, Layout, Popup, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
 use super::paint::{self, Asked};
@@ -805,7 +804,7 @@ impl Panel<'_> {
                 for (index, paint) in fills.iter().enumerate().rev() {
                     ui.push_id(index, |ui| {
                         let key = format!("fill {index}");
-                        let (asked, remove) = self.paint_row(ui, &document, paint);
+                        let (asked, remove) = paint_row(ui, &document, paint);
                         let image = self.answer(asked, &key, |node, paint| {
                             if let Some(slot) = node.fills.get_mut(index) {
                                 *slot = paint;
@@ -839,34 +838,6 @@ impl Panel<'_> {
         }
     }
 
-    fn paint_row(&self, ui: &mut Ui, document: &Document, paint: &Paint) -> (Asked, bool) {
-        ui.horizontal(|ui| {
-            let mut asked = paint::button(ui, document, paint, "Color");
-            match paint {
-                Paint::Solid { color } => {
-                    if let Some(color) = paint::hex(ui, *color, 92.0) {
-                        asked.paint = Some(Paint::Solid { color });
-                    }
-                    let [red, green, blue, alpha] = color.0;
-                    let now = Some((f64::from(alpha) / 2.55).round());
-                    if let Some(percent) = number(ui, "", "Opacity", 72.0, now, Range::PERCENT) {
-                        let alpha = (percent * 2.55).round() as u8;
-                        asked.paint = Some(Paint::Solid {
-                            color: Color([red, green, blue, alpha]),
-                        });
-                    }
-                }
-                Paint::Saved { name } => name_of(ui, name),
-                Paint::Linear { .. } => name_of(ui, "Linear gradient"),
-                Paint::Radial { .. } => name_of(ui, "Radial gradient"),
-                Paint::Image { .. } => name_of(ui, "Image"),
-            }
-            let remove = icon_button(ui, icon::MINUS, "Remove", false).clicked();
-            (asked, remove)
-        })
-        .inner
-    }
-
     fn stroke(&mut self, ui: &mut Ui) {
         let document = Arc::clone(&self.document);
         let stroke = self.shared(|node| node.stroke.clone());
@@ -881,7 +852,7 @@ impl Panel<'_> {
             },
             |ui| match &stroke {
                 Some(Some(stroke)) => {
-                    let (asked, remove) = self.paint_row(ui, &document, &stroke.paint);
+                    let (asked, remove) = paint_row(ui, &document, &stroke.paint);
                     if self.answer(asked, "stroke color", |node, paint| {
                         if let Some(stroke) = &mut node.stroke {
                             stroke.paint = paint;
@@ -1071,7 +1042,7 @@ impl Panel<'_> {
     }
 
     /// Font fields. `now` is `None` when the selection differs. Returns true after a change.
-    fn typeface(&mut self, ui: &mut Ui, now: Option<&TextStyle>, style: &mut TextStyle) -> bool {
+    fn typeface(&self, ui: &mut Ui, now: Option<&TextStyle>, style: &mut TextStyle) -> bool {
         let before = style.clone();
         let family = now.map_or("Mixed", |style| &style.family).to_owned();
         if let Some(family) = self.families(ui, &family) {
@@ -1271,6 +1242,34 @@ fn take_changes(style: &mut TextStyle, before: &TextStyle, after: &TextStyle) {
     if after.decoration != before.decoration {
         style.decoration = after.decoration;
     }
+}
+
+fn paint_row(ui: &mut Ui, document: &Document, paint: &Paint) -> (Asked, bool) {
+    ui.horizontal(|ui| {
+        let mut asked = paint::button(ui, document, paint, "Color");
+        match paint {
+            Paint::Solid { color } => {
+                if let Some(color) = paint::hex(ui, *color, 92.0) {
+                    asked.paint = Some(Paint::Solid { color });
+                }
+                let [red, green, blue, alpha] = color.0;
+                let now = Some((f64::from(alpha) / 2.55).round());
+                if let Some(percent) = number(ui, "", "Opacity", 72.0, now, Range::PERCENT) {
+                    let alpha = (percent * 2.55).round() as u8;
+                    asked.paint = Some(Paint::Solid {
+                        color: Color([red, green, blue, alpha]),
+                    });
+                }
+            }
+            Paint::Saved { name } => name_of(ui, name),
+            Paint::Linear { .. } => name_of(ui, "Linear gradient"),
+            Paint::Radial { .. } => name_of(ui, "Radial gradient"),
+            Paint::Image { .. } => name_of(ui, "Image"),
+        }
+        let remove = icon_button(ui, icon::MINUS, "Remove", false).clicked();
+        (asked, remove)
+    })
+    .inner
 }
 
 fn name_of(ui: &mut Ui, name: &str) {

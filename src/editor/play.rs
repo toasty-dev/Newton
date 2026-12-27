@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
     self, Align, CentralPanel, Context, CursorIcon, Frame, Key, Layout, Panel, Rect as Area, Sense,
     Ui, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
-use eframe::egui::emath::GuiRounding;
 use eframe::egui_wgpu::RenderState;
 use vello_gpu::kurbo::{Affine, Point, Vec2};
 use vello_gpu::peniko::BlendMode;
@@ -139,7 +139,7 @@ impl Play {
         .inner
     }
 
-    fn screen(&mut self, ui: &mut Ui) {
+    fn screen(&mut self, ui: &Ui) {
         let now = ui.input(|input| input.time);
         self.player.advance(now);
         let (width, height) = self.player.size();

@@ -188,7 +188,11 @@ impl Command {
             _ => SHORTCUTS
                 .iter()
                 .find(|(command, _)| *command == self)
-                .map_or_else(String::new, |(_, keys)| ctx.format_shortcut(keys)),
+                .map_or_else(String::new, |(_, keys)| {
+                    let text = ctx.format_shortcut(keys);
+                    let text = text.replace("OpenBracket", "[");
+                    text.replace("CloseBracket", "]")
+                }),
         }
     }
 

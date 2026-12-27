@@ -1,7 +1,5 @@
 //! The window: a home screen, or one open design.
 
-#![allow(dead_code)]
-
 mod commands;
 mod design;
 mod files;
@@ -65,7 +63,7 @@ struct Desk {
     state: State,
     picture: Picture,
     /// Keeps agents able to connect.
-    door: Option<Door>,
+    _door: Option<Door>,
     /// When the document last changed, and at which revision.
     touched: (u64, f64),
     saving: Option<JoinHandle<Result<Arc<Document>, Problem>>>,
@@ -139,11 +137,9 @@ impl App {
         let picture = Picture::new(&self.render);
         let workspace = Arc::new(Mutex::new(workspace));
         let again = ctx.clone();
-        let door = live::listen(
-            Arc::clone(&workspace),
-            picture.painter.canvas.gpu().clone(),
-            move || again.request_repaint(),
-        );
+        let door = live::listen(&workspace, picture.gpu().clone(), move || {
+            again.request_repaint();
+        });
         let mut state = State::default();
         let revision = lock(&workspace).session.revision();
         let door = state.attempt(door);
@@ -151,7 +147,7 @@ impl App {
             workspace,
             state,
             picture,
-            door,
+            _door: door,
             touched: (revision, 0.0),
             saving: None,
             play: None,
@@ -195,7 +191,7 @@ impl App {
             ctx.request_repaint();
             return false;
         }
-        desk.store_preview();
+        store_preview(&mut lock(&desk.workspace), &mut desk.picture);
         self.desk = None;
         self.home.refresh();
         true
@@ -212,7 +208,6 @@ impl App {
                 Request::Home => {
                     self.leave(ctx);
                 }
-                Request::Open(path) => self.open(ctx, &path),
                 Request::PickFile => self.ask(ctx, Dialog::Open),
                 Request::SaveAs => self.ask(ctx, Dialog::SaveAs),
                 Request::PlaceImage => self.ask(ctx, Dialog::Image),
@@ -245,7 +240,12 @@ impl App {
             return self.open(ctx, &path);
         }
         let Some(desk) = &mut self.desk else { return };
-        let result = desk.accept(finished);
+        let result = accept(
+            &mut lock(&desk.workspace),
+            &mut desk.state,
+            &mut desk.picture,
+            finished,
+        );
         if let Some(Some(message)) = desk.state.attempt(result) {
             desk.state.say(message);
         }
@@ -349,6 +349,7 @@ impl Desk {
         }
         let path = files::free_path("Untitled")?;
         workspace.save_as(&path)?;
+        drop(workspace);
         files::remember(&path)
     }
 
@@ -403,170 +404,189 @@ impl Desk {
             written
         }));
     }
+}
 
-    fn store_preview(&mut self) {
-        let mut workspace = lock(&self.workspace);
-        let Some(path) = workspace.path.clone() else {
-            return;
-        };
-        let document = Arc::clone(workspace.session.document());
-        let page = document.node(document.pages[0]);
-        let shown = page.and_then(|page| page.children.first().copied());
-        let Some((id, area)) = shown.and_then(|id| Some((id, document.bounds(id)?))) else {
-            return;
-        };
-        let scale = (560.0 / area.width().max(1.0)).min(2.0);
-        let stored = self
-            .picture
-            .painter
-            .snapshot(&document, &mut workspace.session.text, &[id], scale)
-            .map_err(|e| Problem(e.0))
-            .and_then(|picture| files::store_preview(&path, &picture));
-        if let Err(Problem(reason)) = stored {
-            eprintln!("newton: {reason}");
-        }
+fn store_preview(workspace: &mut Workspace, picture: &mut Picture) {
+    let Some(path) = workspace.path.clone() else {
+        return;
+    };
+    let document = Arc::clone(workspace.session.document());
+    let page = document.node(document.pages[0]);
+    let shown = page.and_then(|page| page.children.first().copied());
+    let Some((id, area)) = shown.and_then(|id| Some((id, document.bounds(id)?))) else {
+        return;
+    };
+    let scale = (560.0 / area.width().max(1.0)).min(2.0);
+    let stored = picture
+        .snapshot(&document, &mut workspace.session.text, &[id], scale)
+        .and_then(|picture| files::store_preview(&path, &picture));
+    if let Err(Problem(reason)) = stored {
+        eprintln!("newton: {reason}");
     }
+}
 
-    /// Acts on a dialog's answer. Returns what to tell the user, if anything.
-    fn accept(&mut self, finished: Finished) -> Result<Option<String>, Problem> {
-        let mut guard = lock(&self.workspace);
-        let workspace = &mut *guard;
-        let middle = self.state.view.to_page(self.state.view.area.center());
-        match finished {
-            Finished::Open(_) => Ok(None),
-            Finished::SaveAs(path) => {
-                workspace.save_as(&path)?;
-                files::remember(&path)?;
-                Ok(Some("Saved".to_owned()))
-            }
-            Finished::Image(path) => {
-                let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-                let id = place_image(workspace, read(&path)?, &name.unwrap_or_default(), middle)?;
-                self.state.select(workspace, vec![id]);
-                Ok(None)
-            }
-            Finished::Fill(path, index) => {
-                let bytes = read(&path)?;
-                let ids = workspace.selection.clone();
-                workspace.session.edit(|document| {
-                    let asset = document.add_asset(bytes)?;
-                    ids.iter().try_for_each(|id| {
-                        document.update(*id, |node| {
-                            if let Some(fill) = node.fills.get_mut(index) {
-                                *fill = Paint::Image {
-                                    asset: asset.clone(),
-                                    fit: crate::document::ImageFit::Fill,
-                                    opacity: 1.0,
-                                };
-                            }
-                        })
+/// Acts on a dialog's answer. Returns what to tell the user, if anything.
+fn accept(
+    workspace: &mut Workspace,
+    state: &mut State,
+    picture: &mut Picture,
+    finished: Finished,
+) -> Result<Option<String>, Problem> {
+    let middle = state.view.to_page(state.view.area.center());
+    match finished {
+        Finished::Open(_) => Ok(None),
+        Finished::SaveAs(path) => {
+            workspace.save_as(&path)?;
+            files::remember(&path)?;
+            Ok(Some("Saved".to_owned()))
+        }
+        Finished::Image(path) => {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            let id = place_image(workspace, read(&path)?, &name.unwrap_or_default(), middle)?;
+            state.select(workspace, vec![id]);
+            Ok(None)
+        }
+        Finished::Fill(path, index) => {
+            let bytes = read(&path)?;
+            let ids = workspace.selection.clone();
+            workspace.session.edit(|document| {
+                let asset = document.add_asset(bytes)?;
+                ids.iter().try_for_each(|id| {
+                    document.update(*id, |node| {
+                        if let Some(fill) = node.fills.get_mut(index) {
+                            *fill = Paint::Image {
+                                asset: asset.clone(),
+                                fit: crate::document::ImageFit::Fill,
+                                opacity: 1.0,
+                            };
+                        }
                     })
-                })?;
-                Ok(None)
-            }
-            Finished::Svg(path) => {
-                let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-                let text = String::from_utf8(read(&path)?)
-                    .map_err(|_| Problem("this SVG isn't plain text".to_owned()))?;
-                let id = place_svg(workspace, &text, &name.unwrap_or_default(), middle)?;
-                self.state.select(workspace, vec![id]);
-                Ok(None)
-            }
-            Finished::Export { path, scale, svg } => {
-                let document = Arc::clone(workspace.session.document());
-                let ids = if workspace.selection.is_empty() {
-                    vec![workspace.page]
-                } else {
-                    document.outermost(&workspace.selection)
-                };
-                let text = &mut workspace.session.text;
-                let bytes = if svg {
-                    crate::render::svg::export(&document, text, &ids)?.into_bytes()
-                } else {
-                    let picture = self
-                        .picture
-                        .painter
-                        .snapshot(&document, text, &ids, scale)
-                        .map_err(|e| Problem(e.0))?;
-                    let mut bytes = std::io::Cursor::new(Vec::new());
-                    picture
-                        .write_to(&mut bytes, image::ImageFormat::Png)
-                        .map_err(|e| Problem(format!("can't export: {e}")))?;
-                    bytes.into_inner()
-                };
-                file::write_safely(&path, &bytes)?;
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                Ok(Some(format!("Exported {name}")))
-            }
+                })
+            })?;
+            Ok(None)
         }
-    }
-
-    fn show(&mut self, ui: &mut Ui) {
-        let handle = Arc::clone(&self.workspace);
-        let mut guard = lock(&handle);
-        let workspace = &mut *guard;
-        let state = &mut self.state;
-        workspace.tidy();
-        commands::keyboard(ui.ctx(), state, workspace);
-        clipboard(ui.ctx(), state, workspace);
-        let bar = Frame::new()
-            .fill(theme::PANEL)
-            .inner_margin(Margin::symmetric(8, 6));
-        Panel::top("top")
-            .exact_size(44.0)
-            .frame(bar)
-            .show(ui, |ui| top::show(ui, state, workspace));
-        Panel::left("tools")
-            .exact_size(44.0)
-            .resizable(false)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(6))
-            .show(ui, |ui| rail(ui, state));
-        let side = Frame::new().fill(theme::PANEL);
-        Panel::left("library")
-            .default_size(236.0)
-            .size_range(180.0..=420.0)
-            .frame(side)
-            .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        let options = [
-                            (Library::Layers, "Layers"),
-                            (Library::Components, "Components"),
-                        ];
-                        widgets::tabs(ui, &mut state.library, &options);
-                    });
-                match state.library {
-                    Library::Layers => layers::show(ui, state, workspace),
-                    Library::Components => library::show(ui, state, workspace),
-                }
-            });
-        Panel::right("properties")
-            .exact_size(268.0)
-            .resizable(false)
-            .frame(side)
-            .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        let options = [(Mode::Design, "Design"), (Mode::Prototype, "Prototype")];
-                        widgets::tabs(ui, &mut state.mode, &options);
-                    });
-                match state.mode {
-                    Mode::Design => design::show(ui, state, workspace),
-                    Mode::Prototype => prototype::show(ui, state, workspace),
-                }
-            });
-        CentralPanel::no_frame().show(ui, |ui| canvas(ui, state, workspace, &mut self.picture));
-        notice(ui.ctx(), state);
-        let busy = ui.input(|input| input.pointer.any_down() || !input.keys_down.is_empty());
-        if !busy && !ui.ctx().text_edit_focused() && state.writing.is_none() {
-            workspace.session.end_merge();
+        Finished::Svg(path) => {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            let text = String::from_utf8(read(&path)?)
+                .map_err(|_| Problem("this SVG isn't plain text".to_owned()))?;
+            let id = place_svg(workspace, &text, &name.unwrap_or_default(), middle)?;
+            state.select(workspace, vec![id]);
+            Ok(None)
+        }
+        Finished::Export { path, scale, svg } => {
+            let document = Arc::clone(workspace.session.document());
+            let ids = if workspace.selection.is_empty() {
+                vec![workspace.page]
+            } else {
+                document.outermost(&workspace.selection)
+            };
+            let text = &mut workspace.session.text;
+            let bytes = if svg {
+                crate::render::svg::export(&document, text, &ids)?.into_bytes()
+            } else {
+                let image = picture.snapshot(&document, text, &ids, scale)?;
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image
+                    .write_to(&mut bytes, image::ImageFormat::Png)
+                    .map_err(|e| Problem(format!("can't export: {e}")))?;
+                bytes.into_inner()
+            };
+            file::write_safely(&path, &bytes)?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Ok(Some(format!("Exported {name}")))
         }
     }
 }
 
-fn canvas(ui: &mut Ui, state: &mut State, workspace: &mut Workspace, picture: &mut Picture) {
+fn show(ui: &mut Ui, workspace: &mut Workspace, state: &mut State, picture: &mut Picture) {
+    workspace.tidy();
+    state.hovered = None;
+    commands::keyboard(ui.ctx(), state, workspace);
+    clipboard(ui.ctx(), state, workspace);
+    let bar = Frame::new()
+        .fill(theme::PANEL)
+        .inner_margin(Margin::symmetric(8, 6));
+    Panel::top("top")
+        .exact_size(44.0)
+        .frame(bar)
+        .show(ui, |ui| top::show(ui, state, workspace));
+    Panel::left("tools")
+        .exact_size(44.0)
+        .resizable(false)
+        .frame(Frame::new().fill(theme::PANEL).inner_margin(6))
+        .show(ui, |ui| rail(ui, state));
+    let side = Frame::new().fill(theme::PANEL);
+    Panel::left("library")
+        .default_size(236.0)
+        .size_range(180.0..=420.0)
+        .frame(side)
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    let options = [
+                        (Library::Layers, "Layers"),
+                        (Library::Components, "Components"),
+                    ];
+                    widgets::tabs(ui, &mut state.library, &options);
+                });
+            match state.library {
+                Library::Layers => layers::show(ui, state, workspace),
+                Library::Components => library::show(ui, state, workspace),
+            }
+        });
+    Panel::right("properties")
+        .exact_size(268.0)
+        .resizable(false)
+        .frame(side)
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    let options = [(Mode::Design, "Design"), (Mode::Prototype, "Prototype")];
+                    widgets::tabs(ui, &mut state.mode, &options);
+                });
+            match state.mode {
+                Mode::Design => design::show(ui, state, workspace),
+                Mode::Prototype => prototype::show(ui, state, workspace),
+            }
+        });
+    CentralPanel::no_frame().show(ui, |ui| canvas(ui, state, workspace, picture));
+    previews(ui.ctx(), workspace, state, picture);
+    notice(ui.ctx(), state);
+    let busy = ui.input(|input| input.pointer.any_down() || !input.keys_down.is_empty());
+    if !busy && !ui.ctx().text_edit_focused() && state.writing.is_none() {
+        workspace.session.end_merge();
+    }
+}
+
+/// Draws at most one outdated component picture a frame, so a full panel never stutters.
+fn previews(ctx: &Context, workspace: &mut Workspace, state: &mut State, picture: &mut Picture) {
+    let outdated = std::mem::take(&mut state.outdated);
+    let Some(id) = outdated.first().copied() else {
+        return;
+    };
+    if ctx.input(|input| input.pointer.any_down()) {
+        return;
+    }
+    let document = Arc::clone(workspace.session.document());
+    let revision = workspace.session.revision();
+    let Some(area) = document.bounds(id) else {
+        return;
+    };
+    let scale = (200.0 / area.width().max(1.0)).min(160.0 / area.height().max(1.0));
+    let text = &mut workspace.session.text;
+    let drawn = picture.snapshot(&document, text, &[id], scale.min(2.0));
+    if let Some(drawn) = state.attempt(drawn) {
+        let size = [drawn.width() as usize, drawn.height() as usize];
+        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, drawn.as_raw());
+        let texture = ctx.load_texture("component", pixels, egui::TextureOptions::LINEAR);
+        state.previews.insert(id, (revision, texture));
+    }
+    ctx.request_repaint();
+}
+
+fn canvas(ui: &Ui, state: &mut State, workspace: &mut Workspace, picture: &mut Picture) {
     let area = ui.max_rect();
     let response = stage::interact(ui, area, state, workspace);
     response.context_menu(|ui| {
@@ -848,7 +868,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         match &mut self.desk {
             Some(desk) => {
-                desk.show(ui);
+                show(
+                    ui,
+                    &mut lock(&desk.workspace),
+                    &mut desk.state,
+                    &mut desk.picture,
+                );
                 if desk.play.as_mut().is_some_and(|play| !play.show(&ctx)) {
                     desk.play = None;
                 }

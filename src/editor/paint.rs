@@ -364,12 +364,11 @@ fn picker(ui: &mut Ui, color: Color) -> Option<Color> {
     if let Some(alpha) = slider(ui, "opacity", &fade, now.a, solid) {
         now.a = alpha;
     }
-    let mut picked = None;
-    if now != before {
+    let mut picked = (now != before).then(|| {
         let color = Color(now.to_srgba_unmultiplied());
         ui.data_mut(|data| data.insert_temp(memory, (color.0, now)));
-        picked = Some(color);
-    }
+        color
+    });
     ui.horizontal(|ui| {
         if let Some(typed) = hex(ui, color, 100.0) {
             picked = Some(typed);
@@ -447,6 +446,32 @@ fn blended(stops: &[Stop], at: f32) -> Color {
         }
         (Some(stop), _) | (_, Some(stop)) => stop.color,
         _ => Color::BLACK,
+    }
+}
+
+/// Where a gradient runs: its angle, or how far it reaches.
+fn course(ui: &mut Ui, paint: &mut Paint) {
+    match paint {
+        Paint::Linear { from, to, .. } => {
+            let now = Some(angle(*from, *to));
+            if let Some(degrees) =
+                widgets::number(ui, "Angle ", "Angle", 110.0, now, Range::DEGREES)
+            {
+                (*from, *to) = along(degrees);
+            }
+        }
+        Paint::Radial { radius, .. } => {
+            let now = Some(*radius * 100.0);
+            let range = Range {
+                least: 1.0,
+                most: 400.0,
+                ..Range::PERCENT
+            };
+            if let Some(size) = widgets::number(ui, "Radius ", "Radius", 110.0, now, range) {
+                *radius = size / 100.0;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -530,28 +555,7 @@ fn gradient(ui: &mut Ui, paint: &Paint) -> Option<Paint> {
     {
         stop.color = color;
     }
-    match &mut paint {
-        Paint::Linear { from, to, .. } => {
-            let now = Some(angle(*from, *to));
-            if let Some(degrees) =
-                widgets::number(ui, "Angle ", "Angle", 110.0, now, Range::DEGREES)
-            {
-                (*from, *to) = along(degrees);
-            }
-        }
-        Paint::Radial { radius, .. } => {
-            let now = Some(*radius * 100.0);
-            let range = Range {
-                least: 1.0,
-                most: 400.0,
-                ..Range::PERCENT
-            };
-            if let Some(size) = widgets::number(ui, "Radius ", "Radius", 110.0, now, range) {
-                *radius = size / 100.0;
-            }
-        }
-        _ => {}
-    }
+    course(ui, &mut paint);
     (paint != before).then_some(paint)
 }
 

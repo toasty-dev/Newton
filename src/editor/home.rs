@@ -10,19 +10,12 @@ use eframe::egui::{
 };
 
 use super::layers::truncated;
+use super::top::SCREENS;
 use super::{files, theme, widgets};
 use crate::document::Problem;
 
 const WIDEST: f32 = 1040.0;
 const GAP: f32 = 16.0;
-const SCREENS: [(&str, f64, f64); 6] = [
-    ("iPhone 16 Pro", 402.0, 874.0),
-    ("Android", 412.0, 915.0),
-    ("iPad", 834.0, 1194.0),
-    ("Laptop", 1440.0, 900.0),
-    ("Desktop", 1920.0, 1080.0),
-    ("Watch", 208.0, 248.0),
-];
 
 #[derive(Default)]
 pub struct Home {
@@ -97,7 +90,7 @@ impl Home {
         ui.add_space(16.0);
         ui.label(theme::title("Start with a screen", 14.0));
         ui.horizontal_wrapped(|ui| {
-            for (name, width, height) in SCREENS {
+            for (name, _, width, height) in SCREENS {
                 if screen(ui, name, width, height).clicked() {
                     choice = Some(Choice::New(Some((name, width, height))));
                 }
