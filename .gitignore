@@ -1,0 +1,13 @@
+/target
+
+# Local to this machine
+/tests
+/local
+/plans
+/.claude
+/CLAUDE.md
+.env*
+.idea/
+.vscode/
+*.swp
+.DS_Store
