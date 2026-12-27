@@ -1,4 +1,6 @@
 use eframe::wgpu;
+use glifo::Glyph;
+use parley::{Layout, PositionedLayoutItem};
 use vello_gpu::color::{AlphaColor, Srgb};
 use vello_gpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_gpu::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
@@ -9,6 +11,8 @@ use vello_gpu::{
     TextureId, TextureRegion,
 };
 
+use crate::geometry::decorations;
+
 use super::gpu::{Gpu, GpuError};
 
 pub type Color = AlphaColor<Srgb>;
@@ -17,7 +21,7 @@ const BACKDROP: TextureId = TextureId(0);
 
 #[derive(Clone, Debug)]
 enum Layer {
-    Clip(BezPath, Affine),
+    Clip(BezPath, Affine, Fill),
     Blend(BlendMode, f32),
     Filter(Filter, Affine),
 }
@@ -129,8 +133,74 @@ impl Canvas {
         self.scene.stroke_path(path);
     }
 
-    pub fn push_clip(&mut self, path: &BezPath, transform: Affine) {
-        self.push(Layer::Clip(path.clone(), transform));
+    /// A soft-edged rounded box, much cheaper than blurring a layer. With `hollow`, everything in
+    /// `within` except the box is painted instead.
+    pub fn soft_box(
+        &mut self,
+        within: &BezPath,
+        transform: Affine,
+        (area, radius): (Rect, f32),
+        sigma: f32,
+        color: Color,
+        hollow: bool,
+    ) {
+        self.scene.set_transform(transform);
+        self.scene.set_paint(color);
+        self.scene
+            .fill_blurred_rounded_rect_in(within, &area, radius, sigma, hollow);
+    }
+
+    pub fn text(&mut self, layout: &Layout<()>, transform: Affine, paint: &PaintType) {
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                    continue;
+                };
+                self.scene.set_transform(transform);
+                self.scene.set_paint(paint.clone());
+                let run = glyphs.run();
+                let coords: Vec<i16> = run
+                    .normalized_coords()
+                    .iter()
+                    .map(|c| c.to_bits())
+                    .collect();
+                let mut builder = self
+                    .scene
+                    .glyph_run(&mut self.resources, run.font())
+                    .font_size(run.font_size())
+                    .hint(false)
+                    .normalized_coords(&coords);
+                if let Some(angle) = run.synthesis().skew() {
+                    let slant = f64::from(angle).to_radians().tan();
+                    builder = builder.glyph_transform(Affine::skew(-slant, 0.0));
+                }
+                // Glyphs the font can't draw are left blank, like everywhere else.
+                let _ = builder.fill_glyphs(glyphs.positioned_glyphs().map(|glyph| Glyph {
+                    id: glyph.id,
+                    x: glyph.x,
+                    y: glyph.y,
+                }));
+                for bar in decorations(&glyphs) {
+                    self.scene.fill_rect(&bar);
+                }
+            }
+        }
+    }
+
+    /// Makes a texture available to image paints under `id`.
+    pub fn bind(&mut self, id: TextureId, texture: &wgpu::Texture) {
+        self.bindings.insert(
+            id,
+            texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
+    }
+
+    pub fn unbind(&mut self, id: TextureId) {
+        self.bindings.remove(id);
+    }
+
+    pub fn push_clip(&mut self, path: &BezPath, transform: Affine, rule: Fill) {
+        self.push(Layer::Clip(path.clone(), transform, rule));
     }
 
     pub fn push_blend(&mut self, mode: BlendMode, opacity: f32) {
@@ -169,6 +239,7 @@ impl Canvas {
         &mut self,
         path: &BezPath,
         transform: Affine,
+        rule: Fill,
         sigma: f32,
     ) -> Result<(), GpuError> {
         // Content inside a filter lives in its own buffer, so there is nothing behind it to blur.
@@ -193,8 +264,7 @@ impl Canvas {
         for layer in &self.layers {
             open(&mut self.scene, layer);
         }
-        self.scene.set_transform(transform);
-        self.scene.push_clip_layer(path);
+        open(&mut self.scene, &Layer::Clip(path.clone(), transform, rule));
         self.scene.reset_transform();
         self.scene.push_filter_layer(blur(sigma));
         self.scene.set_paint(Image {
@@ -285,9 +355,11 @@ fn blur(sigma: f32) -> Filter {
 
 fn open(scene: &mut Scene, layer: &Layer) {
     match layer {
-        Layer::Clip(path, transform) => {
+        Layer::Clip(path, transform, rule) => {
             scene.set_transform(*transform);
+            scene.set_fill_rule(*rule);
             scene.push_clip_layer(path);
+            scene.set_fill_rule(Fill::NonZero);
         }
         Layer::Blend(mode, opacity) => {
             scene.push_layer(None, Some(*mode), Some(*opacity), None, None);

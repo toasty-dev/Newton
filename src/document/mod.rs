@@ -162,6 +162,14 @@ impl Document {
         found
     }
 
+    pub(crate) fn shared_subtree(&self, id: NodeId) -> Vec<Arc<Node>> {
+        self.subtree(id)
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .map(Arc::clone)
+            .collect()
+    }
+
     /// Parents from the closest one up to the page.
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = &Node> + '_ {
         let up = |node: &Node| node.parent.and_then(|p| self.node(p));

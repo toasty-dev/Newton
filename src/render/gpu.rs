@@ -54,6 +54,21 @@ impl Gpu {
         })
     }
 
+    pub fn upload(&self, pixels: &image::RgbaImage) -> wgpu::Texture {
+        let texture = self.texture(pixels.width(), pixels.height());
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pixels.width() * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        texture
+    }
+
     /// Reads a texture back as tightly packed premultiplied RGBA.
     pub fn read(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
         let row = (texture.width() * 4) as usize;

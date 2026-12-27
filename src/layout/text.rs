@@ -7,7 +7,8 @@ use parley::{
     LayoutContext, LineHeight, StyleProperty,
 };
 
-use crate::document::{Decoration, TextAlign, TextStyle};
+use crate::document::{Decoration, Node, NodeId, TextAlign, TextStyle};
+use crate::geometry::Silhouette;
 
 pub static INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 
@@ -19,6 +20,8 @@ pub struct TextEngine {
     context: LayoutContext<()>,
     shaped: HashMap<u64, Arc<Layout<()>>>,
     families: Vec<String>,
+    /// Boolean shapes already worked out, with the exact nodes they came from.
+    pub(crate) booleans: HashMap<NodeId, (Vec<Arc<Node>>, Silhouette)>,
 }
 
 impl std::fmt::Debug for TextEngine {
@@ -50,6 +53,7 @@ impl TextEngine {
             context: LayoutContext::new(),
             shaped: HashMap::new(),
             families,
+            booleans: HashMap::new(),
         }
     }
 
