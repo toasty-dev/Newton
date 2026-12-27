@@ -7,9 +7,10 @@ struct Settings {
     inward: mat2x2f,
     outward: mat2x2f,
     shift: vec2f,
-    // Texture: grain size and reach. Glass: depth and shift at the edge.
+    // Texture: grain size and reach. Glass: depth and shift at the edge. Blur: its sigma.
     first: vec2f,
-    // Glass: towards the light, its strength, dispersion.
+    // Glass: towards the light, its strength, dispersion. Blur: its direction, then 1 to draw in
+    // the color kept in `outward`.
     light: vec2f,
     strength: f32,
     dispersion: f32,
@@ -99,4 +100,36 @@ fn glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let rim = 1.0 - smoothstep(0.0, settings.rim, gap);
     let shine = rim * (0.12 + 0.88 * facing * facing) + 0.22 * rise * rise * rise * max(facing, 0.0);
     return mix(seen, vec4f(1.0), clamp(shine * settings.strength, 0.0, 1.0));
+}
+
+/// Half the size, each pixel the average of four.
+@fragment
+fn halve(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return textureSampleLevel(source, smoothly, (position.xy * 2.0 + settings.origin) / vec2f(textureDimensions(source)), 0.0);
+}
+
+@fragment
+fn blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let sigma = settings.first.x;
+    let reach = i32(ceil(sigma * 3.0));
+    let size = vec2f(textureDimensions(source));
+    var sum = vec4f(0.0);
+    var total = 0.0;
+    for (var i = -reach; i <= reach; i++) {
+        let weight = exp(-f32(i * i) / (2.0 * sigma * sigma));
+        sum += weight * textureSampleLevel(source, smoothly, (position.xy + settings.light * f32(i)) / size, 0.0);
+        total += weight;
+    }
+    let soft = sum / total;
+    if settings.strength > 0.0 {
+        return vec4f(settings.outward[0], settings.outward[1]) * soft.a;
+    }
+    return soft;
+}
+
+/// Down to 8 bits. A little noise hides the steps, too little to touch flat colors.
+@fragment
+fn settle(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let noise = fract(52.9829189 * fract(dot(position.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
+    return textureLoad(source, vec2i(position.xy), 0) + noise * 0.74 / 255.0;
 }

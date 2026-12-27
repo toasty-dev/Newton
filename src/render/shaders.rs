@@ -3,7 +3,8 @@
 use eframe::wgpu;
 use vello_gpu::kurbo::{Affine, Point};
 
-use super::gpu::Gpu;
+use super::canvas::Color;
+use super::gpu::{DEEP, Gpu};
 
 #[derive(Debug)]
 pub struct Shaders {
@@ -11,6 +12,9 @@ pub struct Shaders {
     sampler: wgpu::Sampler,
     glass: wgpu::RenderPipeline,
     roughen: wgpu::RenderPipeline,
+    halve: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    settle: wgpu::RenderPipeline,
 }
 
 /// Measured in canvas pixels, except where noted.
@@ -78,7 +82,7 @@ impl Shaders {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = |name| {
+        let pipeline = |name, format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&shared),
@@ -92,7 +96,7 @@ impl Shaders {
                     module: &module,
                     entry_point: Some(name),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                    targets: &[Some(format.into())],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -107,8 +111,11 @@ impl Shaders {
             ..Default::default()
         });
         Self {
-            glass: pipeline("glass"),
-            roughen: pipeline("roughen"),
+            glass: pipeline("glass", DEEP),
+            roughen: pipeline("roughen", DEEP),
+            halve: pipeline("halve", DEEP),
+            blur: pipeline("blur", DEEP),
+            settle: pipeline("settle", wgpu::TextureFormat::Rgba8Unorm),
             layout,
             sampler,
         }
@@ -163,6 +170,48 @@ impl Shaders {
         self.pass(gpu, &self.roughen, layer.texture, &settings, &[0; 4], area)
     }
 
+    /// Half as large, starting from the pixel `origin`, which may lie outside.
+    pub fn halve(
+        &self,
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        origin: Point,
+        size: (u32, u32),
+    ) -> wgpu::Texture {
+        let mut settings = start(origin, Point::ZERO, Affine::IDENTITY);
+        settings.resize(22, 0);
+        self.pass(gpu, &self.halve, texture, &settings, &[0; 4], size)
+    }
+
+    /// Blurs by `sigma` pixels. With a color, only the shape counts and is drawn in that color.
+    pub fn blur(
+        &self,
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        sigma: f64,
+        color: Option<Color>,
+    ) -> wgpu::Texture {
+        let size = (texture.width(), texture.height());
+        let tint = color.map_or([0.0; 4], |color| color.premultiply().components);
+        let along = |texture: &wgpu::Texture, direction: [f32; 2], tinted: bool| {
+            let mut settings = vec![0; 8];
+            settings.extend(tint.map(f32::to_bits));
+            settings.extend([0, 0]);
+            settings.extend([sigma as f32, 0.0].map(f32::to_bits));
+            settings.extend(direction.map(f32::to_bits));
+            settings.push(f32::from(u8::from(tinted)).to_bits());
+            settings.resize(22, 0);
+            self.pass(gpu, &self.blur, texture, &settings, &[0; 4], size)
+        };
+        let half = along(texture, [1.0, 0.0], false);
+        along(&half, [0.0, 1.0], color.is_some())
+    }
+
+    /// Brings a finished picture down to the 8 bits screens and files use.
+    pub fn settle(&self, gpu: &Gpu, picture: &wgpu::Texture, onto: &wgpu::Texture) {
+        self.draw(gpu, &self.settle, picture, &[0; 22], &[0; 4], onto);
+    }
+
     fn pass(
         &self,
         gpu: &Gpu,
@@ -172,7 +221,20 @@ impl Shaders {
         edges: &[u32],
         (width, height): (u32, u32),
     ) -> wgpu::Texture {
-        let target = gpu.texture(width, height);
+        let target = gpu.deep_texture(width, height);
+        self.draw(gpu, pipeline, source, settings, edges, &target);
+        target
+    }
+
+    fn draw(
+        &self,
+        gpu: &Gpu,
+        pipeline: &wgpu::RenderPipeline,
+        source: &wgpu::Texture,
+        settings: &[u32],
+        edges: &[u32],
+        target: &wgpu::Texture,
+    ) {
         let fill = |words: &[u32], usage| {
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -220,7 +282,6 @@ impl Shaders {
         pass.draw(0..3, 0..1);
         drop(pass);
         gpu.queue.submit([encoder.finish()]);
-        target
     }
 }
 

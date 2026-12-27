@@ -7,7 +7,7 @@ use vello_gpu::peniko::{
 };
 use vello_gpu::{Image, ImageSource, PaintType, TextureId, TextureRegion};
 
-use super::canvas::{Canvas, Color as Ink};
+use super::canvas::{Canvas, Color as Ink, shrink};
 use super::gpu::{Gpu, GpuError};
 use super::shaders::Lens;
 use crate::document::{
@@ -178,12 +178,18 @@ impl Painter {
             Effect::LayerBlur { radius } if *radius > 0.0 => Some(*radius),
             _ => None,
         });
+        let wide = blur.and_then(|radius| {
+            let sigma = radius / 2.0 * scale_of(transform);
+            shrink(sigma).map(|_| sigma)
+        });
         let mut layers = 0;
         if node.opacity < 1.0 {
             self.canvas.push_blend(BlendMode::default(), node.opacity);
             layers += 1;
         }
-        if let Some(radius) = blur {
+        if let Some(radius) = blur
+            && wide.is_none()
+        {
             self.canvas.push_blur((radius / 2.0) as f32, transform);
             layers += 1;
         }
@@ -191,9 +197,22 @@ impl Painter {
             Effect::Texture(texture) if texture.radius > 0.0 => Some(*texture),
             _ => None,
         });
-        match texture {
-            Some(texture) => self.rough(pass, node, transform, texture)?,
-            None => self.body(pass, node, transform)?,
+        let inside = |own: &mut Self, pass: &mut Pass, transform| match texture {
+            Some(texture) => own.rough(pass, node, transform, texture),
+            None => own.body(pass, node, transform),
+        };
+        if let Some(sigma) = wide {
+            let area = if node.clip || node.children.is_empty() {
+                Self::extent(pass, node, transform)
+            } else {
+                // Shadows of what it holds can reach anywhere.
+                EVERYWHERE
+            };
+            self.soften(pass, area, sigma, None, |own, pass, to| {
+                inside(own, pass, to * transform)
+            })?;
+        } else {
+            inside(self, pass, transform)?;
         }
         for _ in 0..layers {
             self.canvas.pop();
@@ -209,23 +228,13 @@ impl Painter {
         transform: Affine,
         texture: Texture,
     ) -> Result<(), GpuError> {
-        let own = Rect::new(0.0, 0.0, node.width, node.height);
         let scale = scale_of(transform);
         let limit = self.canvas.gpu().device.limits().max_texture_dimension_2d;
         let room = (f64::from(limit) - pass.view.width().max(pass.view.height())) / 2.0 - 2.0;
         // shortcut: pixels move at most 1000 canvas pixels, raise it if huge zooms need more
         let spread = (texture.radius * scale + 1.0).clamp(0.0, room.clamp(0.0, 1000.0));
-        let mut area = transform.transform_rect_bbox(reach(node, own));
-        if node.fills.is_empty()
-            && !node.clip
-            && let Some(all) = pass.document.bounds(node.id)
-        {
-            // Contents may stick out of a node that only holds them.
-            let to_page = pass.document.world(node.id);
-            area = area.union((transform * to_page.inverse()).transform_rect_bbox(all));
-        }
         // Pixels just out of view can be scattered into it.
-        let area = area
+        let area = Self::extent(pass, node, transform)
             .inflate(spread, spread)
             .intersect(pass.view.inflate(spread, spread))
             .expand();
@@ -255,10 +264,55 @@ impl Painter {
             };
             self.canvas.push_clip(&shape.path, transform, rule);
         }
-        self.canvas.picture(&rough, area.origin());
+        self.canvas.picture(&rough, area.origin(), 1.0);
         if texture.clip {
             self.canvas.pop();
         }
+        Ok(())
+    }
+
+    /// The part of the canvas a node and its contents can reach.
+    fn extent(pass: &Pass, node: &Node, transform: Affine) -> Rect {
+        let own = Rect::new(0.0, 0.0, node.width, node.height);
+        let area = transform.transform_rect_bbox(reach(node, own));
+        let to_page = pass.document.world(node.id);
+        match pass.document.bounds(node.id) {
+            // Contents may stick out of a node that doesn't clip them.
+            Some(all) if !node.clip => {
+                area.union((transform * to_page.inverse()).transform_rect_bbox(all))
+            }
+            _ => area,
+        }
+    }
+
+    /// Draws something on its own, smaller, then blurs it by `sigma` canvas pixels. `draw` gets
+    /// the way from the canvas to that smaller image. `area` includes the blur.
+    fn soften(
+        &mut self,
+        pass: &mut Pass,
+        area: Rect,
+        sigma: f64,
+        color: Option<Ink>,
+        draw: impl FnOnce(&mut Self, &mut Pass, Affine) -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
+        let shrink = shrink(sigma).unwrap_or(1.0);
+        let margin = sigma * 3.0 + shrink;
+        // What is just out of view still blurs into it.
+        let area = area.intersect(pass.view.inflate(margin, margin)).expand();
+        if area.width() < 1.0 || area.height() < 1.0 {
+            return Ok(());
+        }
+        let size = (area.width() / shrink).ceil();
+        let size = (size, (area.height() / shrink).ceil());
+        let main = self.canvas.set_aside(size.0 as u16, size.1 as u16);
+        let view = std::mem::replace(&mut pass.view, Rect::new(0.0, 0.0, size.0, size.1));
+        let to = Affine::scale(1.0 / shrink) * Affine::translate(-area.origin().to_vec2());
+        let drawn = draw(self, pass, to);
+        pass.view = view;
+        let shape = self.canvas.rejoin(main)?;
+        drawn?;
+        let soft = self.canvas.soften(&shape, sigma / shrink, color);
+        self.canvas.picture(&soft, area.origin(), shrink);
         Ok(())
     }
 
@@ -317,7 +371,7 @@ impl Painter {
         if !pass.shadow {
             for effect in &node.effects {
                 if let Effect::InnerShadow(shadow) = effect {
-                    self.inner_shadow(node, &shape, transform, shadow);
+                    self.inner_shadow(pass, node, &shape, transform, shadow)?;
                 }
             }
         }
@@ -571,17 +625,16 @@ impl Painter {
         let color = ink(shadow.color);
         if !filled {
             // Without a fill of its own, a node casts the shadow of what it holds.
-            self.canvas
-                .push_shadow((shadow.x as f32, shadow.y as f32), sigma, color, transform);
-            let before = std::mem::replace(&mut pass.shadow, true);
             let bare = Node {
                 effects: Vec::new(),
                 ..node.clone()
             };
-            let drawn = self.body(pass, &bare, transform);
-            pass.shadow = before;
-            self.canvas.pop();
-            return drawn;
+            return self.cast(pass, EVERYWHERE, transform, shadow, |own, pass, place| {
+                let before = std::mem::replace(&mut pass.shadow, true);
+                let drawn = own.body(pass, &bare, place);
+                pass.shadow = before;
+                drawn
+            });
         }
         let path = &shape.outline.path;
         // See-through nodes would otherwise show their own shadow behind them.
@@ -613,15 +666,17 @@ impl Painter {
                 );
             }
         } else {
-            self.canvas
-                .push_shadow((shadow.x as f32, shadow.y as f32), sigma, color, transform);
-            self.canvas
-                .fill_with(path, transform, Ink::BLACK, Affine::IDENTITY, shape.rule);
-            if shadow.spread > 0.0 {
-                let wide = Pen::new(shadow.spread * 2.0);
-                self.canvas.stroke(path, transform, Ink::BLACK, wide);
-            }
-            self.canvas.pop();
+            let margin = shadow.spread.max(0.0) + shadow.blur * 1.5;
+            let area = path.bounding_box().inflate(margin, margin);
+            self.cast(pass, area, transform, shadow, |own, _, place| {
+                own.canvas
+                    .fill_with(path, place, Ink::BLACK, Affine::IDENTITY, shape.rule);
+                if shadow.spread > 0.0 {
+                    let wide = Pen::new(shadow.spread * 2.0);
+                    own.canvas.stroke(path, place, Ink::BLACK, wide);
+                }
+                Ok(())
+            })?;
         }
         if hollow {
             self.canvas.pop();
@@ -629,7 +684,42 @@ impl Painter {
         Ok(())
     }
 
-    fn inner_shadow(&mut self, node: &Node, shape: &Form, transform: Affine, shadow: &Shadow) {
+    /// Draws only the blurred shadow of what `draw` draws. `area` is what it covers, blur
+    /// included, before it is moved.
+    fn cast(
+        &mut self,
+        pass: &mut Pass,
+        area: Rect,
+        transform: Affine,
+        shadow: &Shadow,
+        draw: impl FnOnce(&mut Self, &mut Pass, Affine) -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
+        let sigma = (shadow.blur / 2.0).max(0.01);
+        let color = ink(shadow.color);
+        let wide = sigma * scale_of(transform);
+        if shrink(wide).is_some() {
+            let moved = transform * Affine::translate((shadow.x, shadow.y));
+            let area = moved.transform_rect_bbox(area);
+            return self.soften(pass, area, wide, Some(color), |own, pass, to| {
+                draw(own, pass, to * moved)
+            });
+        }
+        let offset = (shadow.x as f32, shadow.y as f32);
+        self.canvas
+            .push_shadow(offset, sigma as f32, color, transform);
+        let drawn = draw(self, pass, transform);
+        self.canvas.pop();
+        drawn
+    }
+
+    fn inner_shadow(
+        &mut self,
+        pass: &mut Pass,
+        node: &Node,
+        shape: &Form,
+        transform: Affine,
+        shadow: &Shadow,
+    ) -> Result<(), GpuError> {
         let sigma = (shadow.blur / 2.0).max(0.01) as f32;
         let color = ink(shadow.color);
         let path = &shape.outline.path;
@@ -640,7 +730,7 @@ impl Painter {
                 let radius = (radius - shadow.spread).max(0.0) as f32;
                 self.canvas
                     .soft_box(path, transform, (area, radius), sigma, color, true);
-                return;
+                return Ok(());
             }
         }
         let margin = shadow.blur * 2.0 + shadow.x.abs().max(shadow.y.abs()) + 10.0;
@@ -649,21 +739,18 @@ impl Painter {
             .to_path(0.1);
         around.extend(path.clone());
         self.canvas.push_clip(path, transform, shape.rule);
-        self.canvas
-            .push_shadow((shadow.x as f32, shadow.y as f32), sigma, color, transform);
-        self.canvas.fill_with(
-            &around,
-            transform,
-            Ink::BLACK,
-            Affine::IDENTITY,
-            Fill::EvenOdd,
-        );
-        if shadow.spread > 0.0 {
-            let wide = Pen::new(shadow.spread * 2.0);
-            self.canvas.stroke(path, transform, Ink::BLACK, wide);
-        }
+        let area = around.bounding_box();
+        let drawn = self.cast(pass, area, transform, shadow, |own, _, place| {
+            own.canvas
+                .fill_with(&around, place, Ink::BLACK, Affine::IDENTITY, Fill::EvenOdd);
+            if shadow.spread > 0.0 {
+                let wide = Pen::new(shadow.spread * 2.0);
+                own.canvas.stroke(path, place, Ink::BLACK, wide);
+            }
+            Ok(())
+        });
         self.canvas.pop();
-        self.canvas.pop();
+        drawn
     }
 
     fn stroke(
@@ -741,6 +828,8 @@ fn premultiply(pixels: &mut image::RgbaImage) {
         }
     }
 }
+
+const EVERYWHERE: Rect = Rect::new(-1e9, -1e9, 1e9, 1e9);
 
 /// Specks across; the pattern repeats after this many.
 pub(super) const NOISE_SIDE: u32 = 256;

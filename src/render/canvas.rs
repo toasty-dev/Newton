@@ -13,7 +13,7 @@ use vello_gpu::{
 
 use crate::geometry::decorations;
 
-use super::gpu::{Gpu, GpuError};
+use super::gpu::{DEEP, Gpu, GpuError};
 use super::shaders::{Lens, Placed, Shaders};
 
 pub type Color = AlphaColor<Srgb>;
@@ -41,13 +41,15 @@ pub struct Canvas {
     bindings: TextureBindings,
     scene: Scene,
     layers: Vec<Layer>,
-    target: wgpu::Texture,
+    draft: wgpu::Texture,
     backdrop: Option<wgpu::Texture>,
     started: bool,
+    /// The finished picture in 8 bits.
+    target: wgpu::Texture,
     background: Color,
     /// Reuses drawn letters: several times faster, but they snap to whole pixels vertically.
     pub quick_text: bool,
-    shaders: Option<Shaders>,
+    shaders: Shaders,
     lent: Vec<TextureId>,
 }
 
@@ -56,7 +58,7 @@ pub struct Canvas {
 pub struct Aside {
     scene: Scene,
     layers: Vec<Layer>,
-    target: wgpu::Texture,
+    draft: wgpu::Texture,
     backdrop: Option<wgpu::Texture>,
     started: bool,
     background: Color,
@@ -69,30 +71,33 @@ impl Canvas {
             &gpu.device,
             &gpu.queue,
             &RenderTargetConfig {
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: DEEP,
                 width,
                 height,
             },
             RenderSettings::default(),
         );
+        let draft = gpu.deep_texture(width.into(), height.into());
         let target = gpu.texture(width.into(), height.into());
         Self {
+            target,
             renderer,
             resources,
             bindings: TextureBindings::new(),
             scene: Scene::new(width, height),
             layers: Vec::new(),
-            target,
+            draft,
             backdrop: None,
             started: false,
             background: Color::TRANSPARENT,
             quick_text: false,
-            shaders: None,
+            shaders: Shaders::new(&gpu),
             lent: Vec::new(),
             gpu,
         }
     }
 
+    /// The picture as of the last `finish`.
     pub const fn target(&self) -> &wgpu::Texture {
         &self.target
     }
@@ -105,8 +110,9 @@ impl Canvas {
     pub fn begin(&mut self, width: u16, height: u16, background: Color) -> bool {
         let (width, height) = (width.max(1), height.max(1));
         let resized =
-            self.target.width() != u32::from(width) || self.target.height() != u32::from(height);
+            self.draft.width() != u32::from(width) || self.draft.height() != u32::from(height);
         if resized {
+            self.draft = self.gpu.deep_texture(width.into(), height.into());
             self.target = self.gpu.texture(width.into(), height.into());
             self.backdrop = None;
             self.scene.reset_with(ResetOptions {
@@ -172,8 +178,10 @@ impl Canvas {
     ) {
         self.scene.set_transform(transform);
         self.scene.set_paint(color);
+        // The renderer's edge is a square root of two steeper than a real blur of that sigma.
+        let wide = sigma * std::f32::consts::SQRT_2;
         self.scene
-            .fill_blurred_rounded_rect_in(within, &area, radius, sigma, hollow);
+            .fill_blurred_rounded_rect_in(within, &area, radius, wide, hollow);
     }
 
     pub fn text(&mut self, layout: &Layout<()>, transform: Affine, paint: &PaintType) {
@@ -251,12 +259,37 @@ impl Canvas {
     }
 
     pub fn pop(&mut self) {
-        if self.layers.pop().is_some() {
-            self.scene.pop_layer();
+        let Some(layer) = self.layers.pop() else {
+            return;
+        };
+        close(&mut self.scene, &layer);
+        if matches!(layer, Layer::Filter(..)) {
+            let clips = clips(&self.layers);
+            for _ in &clips {
+                self.scene.pop_layer();
+            }
+            for clip in clips {
+                open(&mut self.scene, clip);
+            }
         }
     }
 
     fn push(&mut self, layer: Layer) {
+        if matches!(layer, Layer::Filter(..)) {
+            // Plain clips would cut the shape before it is blurred, instead of the result.
+            let clips = clips(&self.layers);
+            for _ in &clips {
+                self.scene.pop_clip();
+            }
+            for clip in clips {
+                if let Layer::Clip(path, transform, rule) = clip {
+                    self.scene.set_transform(*transform);
+                    self.scene.set_fill_rule(*rule);
+                    self.scene.push_clip_layer(path);
+                    self.scene.set_fill_rule(Fill::NonZero);
+                }
+            }
+        }
         open(&mut self.scene, &layer);
         self.layers.push(layer);
     }
@@ -272,10 +305,10 @@ impl Canvas {
         let Some(area) = self.look_behind(path, transform)? else {
             return Ok(());
         };
-        open(&mut self.scene, &Layer::Clip(path.clone(), transform, rule));
-        self.scene.reset_transform();
-        self.backdrop_blurred(area, Vec2::ZERO, sigma);
-        self.scene.pop_layer();
+        let backdrop = self.backdrop.clone();
+        self.push_clip(path, transform, rule);
+        self.backdrop_blurred(backdrop, area, Vec2::ZERO, sigma);
+        self.pop();
         Ok(())
     }
 
@@ -299,12 +332,12 @@ impl Canvas {
         let area = area.expand().intersect(view);
         let reach = lens.shift.abs() * 1.35 + 1.0;
         let around = area.inflate(reach, reach).expand().intersect(view);
+        let backdrop = self.backdrop.clone();
         let main = self.set_aside(around.width() as u16, around.height() as u16);
-        self.backdrop_blurred(around, -around.origin().to_vec2(), lens.frost);
+        self.backdrop_blurred(backdrop, around, -around.origin().to_vec2(), lens.frost);
         let behind = self.rejoin(main)?;
         let edges = edges(&(transform * path.clone()));
-        let shaders = self.shaders.get_or_insert_with(|| Shaders::new(&self.gpu));
-        let seen = shaders.glass(
+        let seen = self.shaders.glass(
             &self.gpu,
             Placed {
                 texture: &behind,
@@ -315,7 +348,7 @@ impl Canvas {
             (area.origin(), area.width() as u32, area.height() as u32),
         );
         self.push_clip(path, transform, rule);
-        self.picture(&seen, area.origin());
+        self.picture(&seen, area.origin(), 1.0);
         self.pop();
         Ok(())
     }
@@ -326,9 +359,9 @@ impl Canvas {
         Aside {
             scene: std::mem::replace(&mut self.scene, Scene::new(width, height)),
             layers: std::mem::take(&mut self.layers),
-            target: std::mem::replace(
-                &mut self.target,
-                self.gpu.texture(width.into(), height.into()),
+            draft: std::mem::replace(
+                &mut self.draft,
+                self.gpu.deep_texture(width.into(), height.into()),
             ),
             backdrop: self.backdrop.take(),
             started: std::mem::replace(&mut self.started, false),
@@ -338,13 +371,13 @@ impl Canvas {
 
     /// Finishes the separate image and returns to the one put on hold, even when that fails.
     pub fn rejoin(&mut self, main: Aside) -> Result<wgpu::Texture, GpuError> {
-        let finished = self.finish();
+        let finished = self.close();
         self.scene = main.scene;
         self.layers = main.layers;
         self.backdrop = main.backdrop;
         self.started = main.started;
         self.background = main.background;
-        let drawn = std::mem::replace(&mut self.target, main.target);
+        let drawn = std::mem::replace(&mut self.draft, main.draft);
         // The separate image may have had a backdrop of its own.
         if let Some(backdrop) = &self.backdrop {
             self.bindings.insert(
@@ -363,24 +396,40 @@ impl Canvas {
         transform: Affine,
         grain: (f64, f64),
     ) -> wgpu::Texture {
-        let shaders = self.shaders.get_or_insert_with(|| Shaders::new(&self.gpu));
         let layer = Placed {
             texture: layer,
             origin,
         };
-        shaders.roughen(&self.gpu, layer, transform, grain)
+        self.shaders.roughen(&self.gpu, layer, transform, grain)
     }
 
-    /// Draws a texture pixel for pixel, with its top left at `origin`.
-    pub fn picture(&mut self, texture: &wgpu::Texture, origin: Point) {
+    /// Blurs a texture, see `Shaders::blur`.
+    pub fn soften(
+        &self,
+        texture: &wgpu::Texture,
+        sigma: f64,
+        color: Option<Color>,
+    ) -> wgpu::Texture {
+        self.shaders.blur(&self.gpu, texture, sigma, color)
+    }
+
+    /// Draws a texture enlarged `scale` times, with its top left at `origin`.
+    pub fn picture(&mut self, texture: &wgpu::Texture, origin: Point, scale: f64) {
         let id = TextureId(LENT + self.lent.len() as u64);
         self.lent.push(id);
         self.bind(id, texture);
-        let size = (f64::from(texture.width()), f64::from(texture.height()));
+        let size = (
+            f64::from(texture.width()) * scale,
+            f64::from(texture.height()) * scale,
+        );
         self.scene.reset_transform();
-        self.scene.set_paint(whole(id));
+        let mut paint = whole(id);
+        if scale > 1.0 {
+            paint.sampler.quality = ImageQuality::Medium;
+        }
+        self.scene.set_paint(paint);
         self.scene
-            .set_paint_transform(Affine::translate(origin.to_vec2()));
+            .set_paint_transform(Affine::translate(origin.to_vec2()) * Affine::scale(scale));
         self.scene.fill_rect(&Rect::from_origin_size(origin, size));
         self.scene.reset_paint_transform();
     }
@@ -400,8 +449,8 @@ impl Canvas {
         if area.width() <= 0.0 || area.height() <= 0.0 {
             return Ok(None);
         }
-        for _ in &self.layers {
-            self.scene.pop_layer();
+        for layer in self.layers.iter().rev() {
+            close(&mut self.scene, layer);
         }
         self.flush()?;
         self.copy_backdrop();
@@ -413,10 +462,34 @@ impl Canvas {
     }
 
     /// Draws `area` of the backdrop, blurred and moved by `shift`.
-    fn backdrop_blurred(&mut self, area: Rect, shift: Vec2, sigma: f32) {
-        if sigma > 0.0 {
-            self.scene.push_filter_layer(blur(sigma));
+    fn backdrop_blurred(
+        &mut self,
+        backdrop: Option<wgpu::Texture>,
+        area: Rect,
+        shift: Vec2,
+        sigma: f32,
+    ) {
+        if let Some(mut small) = backdrop
+            && let Some(shrink) = shrink(f64::from(sigma))
+        {
+            let margin = f64::from(sigma) * 3.0 + shrink;
+            let around = area.inflate(margin, margin).expand();
+            let mut size = (around.width(), around.height());
+            let mut origin = around.origin();
+            for _ in 0..shrink.log2() as u32 {
+                size = ((size.0 / 2.0).ceil(), (size.1 / 2.0).ceil());
+                let whole = (size.0 as u32, size.1 as u32);
+                small = self.shaders.halve(&self.gpu, &small, origin, whole);
+                origin = Point::ZERO;
+            }
+            let soft = self.soften(&small, f64::from(sigma) / shrink, None);
+            self.picture(&soft, around.origin() + shift, shrink);
+            return;
         }
+        if sigma > 0.0 {
+            self.push_blur(sigma, Affine::IDENTITY);
+        }
+        self.scene.reset_transform();
         self.scene.set_paint(whole(BACKDROP));
         self.scene.set_paint_transform(Affine::translate(shift));
         // Reaching past the edge repeats border pixels, so the blur doesn't fade there.
@@ -424,12 +497,18 @@ impl Canvas {
         self.scene.fill_rect(&(area.inflate(reach, reach) + shift));
         self.scene.reset_paint_transform();
         if sigma > 0.0 {
-            self.scene.pop_layer();
+            self.pop();
         }
     }
 
-    /// Draws whatever is pending into the target.
+    /// Draws whatever is pending and readies `target`.
     pub fn finish(&mut self) -> Result<(), GpuError> {
+        self.close()?;
+        self.shaders.settle(&self.gpu, &self.draft, &self.target);
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), GpuError> {
         while !self.layers.is_empty() {
             self.pop();
         }
@@ -437,19 +516,15 @@ impl Canvas {
     }
 
     fn copy_backdrop(&mut self) {
-        let size = self.target.size();
+        let size = self.draft.size();
         let backdrop = self
             .backdrop
-            .get_or_insert_with(|| self.gpu.texture(size.width, size.height));
+            .get_or_insert_with(|| self.gpu.deep_texture(size.width, size.height));
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_texture(
-            self.target.as_image_copy(),
-            backdrop.as_image_copy(),
-            size,
-        );
+        encoder.copy_texture_to_texture(self.draft.as_image_copy(), backdrop.as_image_copy(), size);
         self.gpu.queue.submit([encoder.finish()]);
         self.bindings.insert(
             BACKDROP,
@@ -479,7 +554,7 @@ impl Canvas {
                 &mut encoder,
                 RenderTarget {
                     view: &self
-                        .target
+                        .draft
                         .create_view(&wgpu::TextureViewDescriptor::default()),
                     depth_view: None,
                 },
@@ -534,12 +609,38 @@ fn blur(sigma: f32) -> Filter {
     Filter::from_primitive(FilterPrimitive::gaussian_blur(sigma, EdgeMode::None))
 }
 
+/// How many times smaller a wide blur is worked out, or nothing when the built-in one is fine.
+pub fn shrink(sigma: f64) -> Option<f64> {
+    (sigma >= 8.0).then(|| (sigma / 4.0).log2().floor().exp2())
+}
+
+/// The clips in force for what is drawn next, outermost first.
+fn clips(layers: &[Layer]) -> Vec<&Layer> {
+    let start = layers
+        .iter()
+        .rposition(|layer| matches!(layer, Layer::Filter(..)))
+        .map_or(0, |filter| filter + 1);
+    layers[start..]
+        .iter()
+        .filter(|layer| matches!(layer, Layer::Clip(..)))
+        .collect()
+}
+
+fn close(scene: &mut Scene, layer: &Layer) {
+    if matches!(layer, Layer::Clip(..)) {
+        scene.pop_clip();
+    } else {
+        scene.pop_layer();
+    }
+}
+
 fn open(scene: &mut Scene, layer: &Layer) {
     match layer {
         Layer::Clip(path, transform, rule) => {
             scene.set_transform(*transform);
             scene.set_fill_rule(*rule);
-            scene.push_clip_layer(path);
+            // Unlike a clip layer, this doesn't squeeze what it holds through 8 bits.
+            scene.push_clip_path(path);
             scene.set_fill_rule(Fill::NonZero);
         }
         Layer::Blend(mode, opacity) => {

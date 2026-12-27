@@ -2,6 +2,8 @@ use std::fmt;
 
 use eframe::wgpu;
 
+pub const DEEP: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 #[derive(Debug)]
 pub struct GpuError(pub String);
 
@@ -35,6 +37,15 @@ impl Gpu {
     }
 
     pub fn texture(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.texture_of(width, height, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// Fine enough steps that soft fades don't turn into visible bands while layers pile up.
+    pub fn deep_texture(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.texture_of(width, height, DEEP)
+    }
+
+    fn texture_of(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("newton"),
             size: wgpu::Extent3d {
@@ -45,7 +56,7 @@ impl Gpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
