@@ -74,10 +74,13 @@ struct Keys {
 
 /// Handles everything the pointer and keys do on the canvas.
 pub fn interact(ui: &Ui, area: Area, state: &mut State, workspace: &mut Workspace) -> Response {
+    let resized = state.view.area.size() != area.size();
     state.view.area = area;
-    if state.fit {
+    let untouched = state.fitted == Some((state.view.origin, state.view.zoom));
+    if state.fit || (resized && untouched) {
         state.fit = false;
         fit(state, workspace);
+        state.fitted = Some((state.view.origin, state.view.zoom));
     }
     let id = ui.scope_id().with("canvas");
     let response = ui.interact(area, id, Sense::click_and_drag());

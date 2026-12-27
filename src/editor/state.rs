@@ -133,6 +133,8 @@ pub struct State {
     pub view: View,
     /// The next frame should zoom to the whole page.
     pub fit: bool,
+    /// Where that left the view, to do it again if the window changes size before it moves.
+    pub fitted: Option<(Point, f64)>,
     pub gesture: Gesture,
     pub writing: Option<Writing>,
     pub pen: Option<Pen>,
@@ -162,6 +164,7 @@ impl Default for State {
                 zoom: 1.0,
             },
             fit: true,
+            fitted: None,
             gesture: Gesture::None,
             writing: None,
             pen: None,

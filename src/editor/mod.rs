@@ -2,6 +2,7 @@
 
 mod commands;
 mod design;
+mod figma;
 mod files;
 mod home;
 mod layers;
@@ -33,6 +34,7 @@ use vello_gpu::kurbo::Point;
 use crate::document::file::{self, EXTENSION};
 use crate::document::{Document, Kind, Node, NodeId, Paint, Problem, problem};
 use crate::import;
+use crate::import::figma::Imported;
 use crate::mcp::live::{self, Door};
 use crate::mcp::workspace::Workspace;
 use commands::Command;
@@ -74,6 +76,9 @@ pub struct App {
     render: RenderState,
     desk: Option<Desk>,
     home: home::Home,
+    figma: Option<figma::Dialog>,
+    /// What the last import had to change, until dismissed.
+    notes: Vec<String>,
     finished: (Sender<Finished>, Receiver<Finished>),
 }
 
@@ -112,6 +117,8 @@ impl App {
             render,
             desk: None,
             home: home::Home::default(),
+            figma: None,
+            notes: Vec::new(),
             finished: channel(),
         };
         if let Some(path) = path {
@@ -885,6 +892,17 @@ impl eframe::App for App {
                 }
             }
         }
+        match self.figma.as_mut().and_then(|dialog| dialog.show(&ctx)) {
+            Some(figma::Outcome::Closed) => self.figma = None,
+            Some(figma::Outcome::Imported(imported)) => {
+                self.figma = None;
+                self.take_in(&ctx, *imported);
+            }
+            None => {}
+        }
+        if !self.notes.is_empty() && !figma::notes(&ctx, &self.notes) {
+            self.notes.clear();
+        }
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         for path in dropped.iter().map(|file| file.path().to_path_buf()) {
             self.drop_in(&ctx, path);
@@ -913,10 +931,25 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Opens an import as a new design with a file of its own.
+    pub fn take_in(&mut self, ctx: &Context, imported: Imported) {
+        let mut workspace = Workspace::new(imported.document);
+        let saved = files::free_path(&imported.name).and_then(|path| {
+            workspace.save_as(&path)?;
+            files::remember(&path)
+        });
+        self.start(ctx, workspace);
+        self.notes = imported.notes;
+        if let Some(desk) = &mut self.desk {
+            desk.state.attempt(saved);
+        }
+    }
+
     fn choose(&mut self, ctx: &Context, choice: home::Choice) {
         match choice {
             home::Choice::Open(path) => self.open(ctx, &path),
             home::Choice::Browse => self.ask(ctx, Dialog::Open),
+            home::Choice::Figma => self.figma = Some(figma::Dialog::default()),
             home::Choice::New(size) => {
                 let mut document = Document::default();
                 let page = document.pages[0];

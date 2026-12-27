@@ -13,7 +13,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
 
-pub use edit::Fragment;
+pub use edit::{DEEPEST, Fragment};
 pub use node::*;
 pub use session::Session;
 

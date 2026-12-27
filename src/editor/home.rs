@@ -28,6 +28,7 @@ pub enum Choice {
     New(Option<(&'static str, f64, f64)>),
     Open(PathBuf),
     Browse,
+    Figma,
 }
 
 struct Recent {
@@ -84,6 +85,12 @@ impl Home {
                     .min_size(vec2(72.0, 28.0));
                 if ui.add(open).clicked() {
                     choice = Some(Choice::Browse);
+                }
+                let figma = Button::new("Import from Figma")
+                    .fill(theme::RAISED)
+                    .min_size(vec2(0.0, 28.0));
+                if ui.add(figma).clicked() {
+                    choice = Some(Choice::Figma);
                 }
             });
         });

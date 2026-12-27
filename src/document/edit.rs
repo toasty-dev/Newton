@@ -20,6 +20,9 @@ pub struct Fragment {
     text_styles: BTreeMap<String, TextStyle>,
 }
 
+/// Layout and drawing recurse, and run out of stack somewhere past 256.
+pub const DEEPEST: usize = 200;
+
 impl Document {
     /// Adds a node under `parent`. `index` counts from the back; `None` puts it in front.
     pub fn insert(
@@ -251,6 +254,10 @@ impl Document {
 
     fn check_accepts(&self, parent: NodeId, kind: Kind) -> Result<(), Problem> {
         let node = self.get(parent)?;
+        // shortcut: ignores how deep a moved node's own contents go, count them if that ever overflows
+        if self.ancestors(parent).count() >= DEEPEST {
+            return problem(format!("nodes can't be nested more than {DEEPEST} deep"));
+        }
         if !node.kind.holds_children() {
             return problem(format!(
                 "\"{}\" is a {} and can't contain other nodes",

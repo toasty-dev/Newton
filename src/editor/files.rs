@@ -28,11 +28,23 @@ fn data_folder() -> PathBuf {
     })
 }
 
+/// Figma downloads, so importing again within a day doesn't use up another request.
+pub fn figma_folder() -> PathBuf {
+    data_folder().join("figma")
+}
+
 /// A file name nothing uses yet, for a design that was never saved.
 pub fn free_path(name: &str) -> Result<PathBuf, Problem> {
     let folder = designs_folder();
     std::fs::create_dir_all(&folder)
         .map_err(|e| Problem(format!("can't create {}: {e}", folder.display())))?;
+    let name: String = name
+        .chars()
+        .map(|c| if c == '/' || c.is_control() { ' ' } else { c })
+        .take(60)
+        .collect();
+    let name = name.trim_matches([' ', '.']);
+    let name = if name.is_empty() { "Untitled" } else { name };
     let file = |name: &str| folder.join(format!("{name}.{EXTENSION}"));
     let mut path = file(name);
     let mut count = 2;

@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -23,6 +23,9 @@ use crate::render::gpu::Gpu;
 
 /// Room for embedded images, while a runaway client still can't use up the memory.
 const LARGEST_MESSAGE: u64 = 128 * 1024 * 1024;
+
+/// Keeps two designs in one process from sharing a socket, or closing one would wake the other.
+static OPENED: AtomicU32 = AtomicU32::new(0);
 
 /// How long a silent client may keep the others waiting.
 const STALLED: Duration = Duration::from_secs(2);
@@ -73,7 +76,11 @@ pub fn listen(
     gpu: Gpu,
     changed: impl Fn() + Send + 'static,
 ) -> Result<Door, Problem> {
-    let path = runtime_folder()?.join(format!("app-{}.sock", std::process::id()));
+    let path = runtime_folder()?.join(format!(
+        "app-{}-{}.sock",
+        std::process::id(),
+        OPENED.fetch_add(1, Ordering::Relaxed)
+    ));
     let failed = |e: std::io::Error| Problem(format!("agents can't connect: {e}"));
     // A crashed app with the same process id may have left one behind.
     let _ = std::fs::remove_file(&path);
