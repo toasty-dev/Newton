@@ -159,17 +159,22 @@ fn card(
             .rect_stroke(picture, theme::ROUND, ring, StrokeKind::Inside);
     }
     // A set shows its first variant; all of them would be too small to tell apart.
-    let shown = state.previews.get(&entry.source);
-    if shown.is_none_or(|(revision, _)| *revision != workspace.session.revision())
-        && ui.is_rect_visible(picture)
-    {
-        state.outdated.push(entry.source);
+    let now = workspace.session.document();
+    let mut shown = state.previews.get_mut(&entry.source);
+    if ui.is_rect_visible(picture) {
+        match &mut shown {
+            Some((drawn, _)) if Arc::ptr_eq(drawn, now) => {}
+            Some((drawn, _)) if now.looks_same(drawn, entry.source) => {
+                drawn.clone_from(now);
+            }
+            _ => state.outdated.push(entry.source),
+        }
     }
     if let Some((_, texture)) = shown {
         let have = texture.resolution_vec2();
         let room = picture.shrink(10.0);
         let fit = (room.size() / have).min_elem().min(1.0);
-        Image::from_texture(texture)
+        Image::from_texture(&*texture)
             .paint_at(ui, Rect::from_center_size(room.center(), have * fit));
     } else {
         ui.painter().text(

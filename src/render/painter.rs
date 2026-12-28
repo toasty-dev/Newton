@@ -8,6 +8,7 @@ use vello_gpu::peniko::{
 use vello_gpu::{Image, ImageSource, PaintType, TextureId, TextureRegion};
 
 use super::canvas::{Canvas, Color as Ink, shrink};
+use super::damage::body;
 use super::gpu::{Gpu, GpuError};
 use super::shaders::Lens;
 use crate::document::{
@@ -27,6 +28,8 @@ pub struct Painter {
     images: HashMap<ImageKey, (TextureId, u32, u32)>,
     used: HashSet<ImageKey>,
     next_texture: u64,
+    /// How many images the last whole picture needed.
+    needed: usize,
 }
 
 struct Pass<'a> {
@@ -49,6 +52,7 @@ impl Painter {
             images: HashMap::new(),
             used: HashSet::new(),
             next_texture: 1,
+            needed: 0,
         }
     }
 
@@ -66,12 +70,25 @@ impl Painter {
         parent: Affine,
     ) -> Result<(), GpuError> {
         let target = self.canvas.target();
-        let view = Rect::new(
-            0.0,
-            0.0,
-            f64::from(target.width()),
-            f64::from(target.height()),
-        );
+        let size = (f64::from(target.width()), f64::from(target.height()));
+        self.draw_within(
+            document,
+            text,
+            id,
+            parent,
+            Rect::new(0.0, 0.0, size.0, size.1),
+        )
+    }
+
+    /// Like [`Painter::draw`], leaving out what can't show inside `view`.
+    pub fn draw_within(
+        &mut self,
+        document: &Document,
+        text: &mut TextEngine,
+        id: NodeId,
+        parent: Affine,
+        view: Rect,
+    ) -> Result<(), GpuError> {
         let mut pass = Pass {
             document,
             text,
@@ -97,7 +114,18 @@ impl Painter {
                 }
             }
         }
+        self.needed = self.used.len();
         Ok(())
+    }
+
+    /// Finishes a picture that was only partly drawn again, so nothing is known to be unused.
+    pub fn finish_part(&mut self) -> Result<(), GpuError> {
+        self.canvas.finish()
+    }
+
+    /// Whether partial pictures have piled up images that a whole one would let go of.
+    pub fn is_crowded(&self) -> bool {
+        self.images.len() > self.needed + 64
     }
 
     /// Renders some nodes to straight-alpha RGBA, cropped to them or to a page.
@@ -166,7 +194,7 @@ impl Painter {
             return Ok(());
         }
         let transform = parent * local(node);
-        let area = Rect::new(0.0, 0.0, node.width, node.height);
+        let area = body(pass.document, node, pass.text);
         let seen = transform
             .transform_rect_bbox(reach(pass.document, node, area))
             .overlaps(pass.view);
@@ -380,9 +408,17 @@ impl Painter {
                 self.canvas
                     .push_clip(&shape.outline.path, transform, shape.rule);
             }
-            for child in &node.children {
-                self.node(pass, *child, transform)?;
+            let view = pass.view;
+            if node.clip {
+                let shown = shape.outline.path.bounding_box();
+                pass.view = view.intersect(transform.transform_rect_bbox(shown).expand());
             }
+            let drawn = node
+                .children
+                .iter()
+                .try_for_each(|child| self.node(pass, *child, transform));
+            pass.view = view;
+            drawn?;
             if node.clip {
                 self.canvas.pop();
             }
@@ -497,7 +533,7 @@ impl Painter {
             let place = transform * Affine::translate((0.0, shift));
             // Gradients span the box, not the shifted text.
             if shift == 0.0 || matches!(paint, PaintType::Solid(_)) {
-                self.canvas.text(&layout, place, &paint);
+                self.canvas.text(&layout, place, &paint, pass.view);
                 return;
             }
         }

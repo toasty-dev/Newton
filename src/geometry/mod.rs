@@ -15,9 +15,9 @@ use vello_gpu::kurbo::{
 };
 
 use crate::document::{
-    BooleanOperation, Document, Kind, Node, NodeId, TextAlign, TextVertical, local,
+    BooleanOperation, Document, Kind, Node, NodeId, Text, TextAlign, TextVertical, local,
 };
-use crate::layout::text::TextEngine;
+use crate::layout::text::{Shaped, TextEngine};
 
 mod along;
 
@@ -144,9 +144,10 @@ pub fn text_layout(
     document: &Document,
     node: &Node,
     engine: &mut TextEngine,
-) -> (Arc<Layout<()>>, f64) {
-    let text = node.text.clone().unwrap_or_default();
-    let style = document.text_style(&text);
+) -> (Arc<Shaped>, f64) {
+    let empty = Text::default();
+    let text = node.text.as_ref().unwrap_or(&empty);
+    let style = document.text_style(text);
     if node.outline.is_some() {
         // One line, and still one byte for each line break, so carets stay in place.
         let line = text.content.replace('\n', " ");

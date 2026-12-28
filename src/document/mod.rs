@@ -93,6 +93,37 @@ impl Document {
             && self.assets.len() == other.assets.len()
     }
 
+    /// Nodes that were added, removed or changed since `before`.
+    pub fn differing(&self, before: &Self) -> Vec<NodeId> {
+        let gone = before
+            .nodes
+            .keys()
+            .filter(|id| !self.nodes.contains_key(id));
+        self.nodes
+            .iter()
+            .filter(|(id, node)| {
+                !before
+                    .nodes
+                    .get(id)
+                    .is_some_and(|old| Arc::ptr_eq(node, old) || **node == *old)
+            })
+            .map(|(id, _)| id)
+            .chain(gone)
+            .copied()
+            .collect()
+    }
+
+    /// Whether a node and all it holds are untouched since `before`.
+    pub fn looks_same(&self, before: &Self, id: NodeId) -> bool {
+        let kept = |id: &NodeId| match (self.nodes.get(id), before.nodes.get(id)) {
+            (Some(node), Some(old)) => Arc::ptr_eq(node, old),
+            _ => false,
+        };
+        self.colors == before.colors
+            && self.text_styles == before.text_styles
+            && self.subtree(id).iter().all(kept)
+    }
+
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id).map(AsRef::as_ref)
     }

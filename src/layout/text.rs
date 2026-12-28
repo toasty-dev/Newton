@@ -1,24 +1,122 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout,
-    LayoutContext, LineHeight, StyleProperty,
+    Alignment, AlignmentOptions, FontContext, FontData, FontFamily, FontStyle, FontWeight, Layout,
+    LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty,
 };
+use skrifa::{FontRef, MetadataProvider};
+use vello_gpu::kurbo::Rect;
 
 use crate::document::{Decoration, Node, NodeId, TextAlign, TextStyle};
-use crate::geometry::Silhouette;
+use crate::geometry::{Silhouette, decorations};
 
 pub static INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 
 const REMEMBERED: usize = 20_000;
 
+/// Shaped text, with what drawing it needs worked out once.
+pub struct Shaped {
+    layout: Layout<()>,
+    runs: OnceLock<Vec<Run>>,
+}
+
+/// Letters of one line that share a font.
+pub struct Run {
+    pub font: FontData,
+    pub size: f32,
+    pub coords: Vec<i16>,
+    /// Tangent of a slant the font itself doesn't have.
+    pub slant: Option<f64>,
+    pub letters: Vec<Letter>,
+    pub bars: Vec<Rect>,
+    /// The box around every letter's starting point and advance.
+    pub area: Rect,
+}
+
+#[derive(Clone, Copy)]
+pub struct Letter {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub advance: f32,
+}
+
+impl Deref for Shaped {
+    type Target = Layout<()>;
+
+    fn deref(&self) -> &Layout<()> {
+        &self.layout
+    }
+}
+
+impl Shaped {
+    /// Everything that leaves ink. Text can be mostly spaces, and those cost as much to draw as
+    /// letters do.
+    pub fn runs(&self) -> &[Run] {
+        self.runs.get_or_init(|| {
+            self.layout
+                .lines()
+                .flat_map(|line| line.items().filter_map(run).collect::<Vec<_>>())
+                .collect()
+        })
+    }
+}
+
+fn run(item: PositionedLayoutItem<'_, ()>) -> Option<Run> {
+    let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+        return None;
+    };
+    let run = glyphs.run();
+    let font = run.font();
+    let space = FontRef::from_index(font.data.as_ref(), font.index)
+        .ok()
+        .and_then(|face| face.charmap().map(' '))
+        .map(skrifa::GlyphId::to_u32);
+    let letters: Vec<Letter> = glyphs
+        .positioned_glyphs()
+        .filter(|glyph| Some(glyph.id) != space)
+        .map(|glyph| Letter {
+            id: glyph.id,
+            x: glyph.x,
+            y: glyph.y,
+            advance: glyph.advance,
+        })
+        .collect();
+    let bars = decorations(&glyphs);
+    let area = letters
+        .iter()
+        .map(|letter| {
+            let (x, y) = (f64::from(letter.x), f64::from(letter.y));
+            Rect::from_points((x, y), (x + f64::from(letter.advance), y))
+        })
+        .chain(bars.iter().copied())
+        .reduce(|a, b| a.union(b))?;
+    Some(Run {
+        font: font.clone(),
+        size: run.font_size(),
+        coords: run
+            .normalized_coords()
+            .iter()
+            .map(|c| c.to_bits())
+            .collect(),
+        slant: run
+            .synthesis()
+            .skew()
+            .map(|angle| f64::from(angle).to_radians().tan()),
+        letters,
+        bars,
+        area,
+    })
+}
+
 /// Shapes text and remembers the results, since the same labels are drawn every frame.
 pub struct TextEngine {
     fonts: FontContext,
     context: LayoutContext<()>,
-    shaped: HashMap<u64, Arc<Layout<()>>>,
+    shaped: HashMap<u64, Arc<Shaped>>,
     families: Vec<String>,
     /// Boolean shapes already worked out, with the exact nodes they came from.
     pub(crate) booleans: HashMap<NodeId, (Vec<Arc<Node>>, Silhouette)>,
@@ -67,7 +165,7 @@ impl TextEngine {
         style: &TextStyle,
         align: TextAlign,
         width: Option<f32>,
-    ) -> Arc<Layout<()>> {
+    ) -> Arc<Shaped> {
         let mut hasher = DefaultHasher::new();
         (content, &style.family, style.weight, style.italic).hash(&mut hasher);
         (style.size.to_bits(), style.line_height.to_bits()).hash(&mut hasher);
@@ -108,7 +206,10 @@ impl TextEngine {
             AlignmentOptions::default(),
         );
         layout.break_all_lines(width);
-        let layout = Arc::new(layout);
+        let layout = Arc::new(Shaped {
+            layout,
+            runs: OnceLock::new(),
+        });
         if self.shaped.len() >= REMEMBERED {
             self.shaped.clear();
         }

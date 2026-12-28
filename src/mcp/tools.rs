@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -18,6 +19,7 @@ use crate::document::{
 };
 use crate::geometry::silhouette;
 use crate::import;
+use crate::layout::text::TextEngine;
 use crate::render::gpu::Gpu;
 use crate::render::painter::Painter;
 use crate::starters;
@@ -352,6 +354,8 @@ impl From<Value> for Reply {
 #[derive(Debug, Default)]
 pub struct Studio {
     painter: Option<Painter>,
+    /// Its own, so drawing doesn't need the open design's.
+    text: Option<TextEngine>,
 }
 
 impl Studio {
@@ -367,15 +371,18 @@ impl Studio {
 
     pub fn png(
         &mut self,
-        workspace: &mut Workspace,
+        document: &Document,
         nodes: &[NodeId],
         scale: f64,
     ) -> Result<Vec<u8>, Problem> {
-        let document = workspace.session.document().clone();
-        let picture = self
-            .painter()?
-            .snapshot(&document, &mut workspace.session.text, nodes, scale)
-            .map_err(|e| Problem(e.0))?;
+        let mut text = self.text.take().unwrap_or_default();
+        let picture = self.painter().and_then(|painter| {
+            painter
+                .snapshot(document, &mut text, nodes, scale)
+                .map_err(|e| Problem(e.0))
+        });
+        self.text = Some(text);
+        let picture = picture?;
         let mut png = Vec::new();
         picture
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -404,7 +411,10 @@ pub fn call(
     let reply = match name {
         "get_tree" | "get_nodes" | "get_selection" | "list_components" | "list_styles"
         | "list_fonts" => look(workspace, name, arguments)?.into(),
-        "screenshot" | "export" => return picture(workspace, studio, name, arguments),
+        name if draws(name) => {
+            let document = Arc::clone(workspace.session.document());
+            return picture(&document, workspace.page, studio, name, arguments);
+        }
         "create_nodes" | "create_instance" | "import_svg" | "import_image" | "add_page" => {
             create(workspace, name, arguments)?.into()
         }
@@ -523,8 +533,14 @@ fn corners(area: Rect) -> Value {
     json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height()})
 }
 
-fn picture(
-    workspace: &mut Workspace,
+/// Whether a tool only draws, which can take a while and doesn't need to hold up the app.
+pub fn draws(tool: &str) -> bool {
+    matches!(tool, "screenshot" | "export")
+}
+
+pub fn picture(
+    document: &Document,
+    page: NodeId,
     studio: &mut Studio,
     name: &str,
     arguments: Value,
@@ -540,9 +556,9 @@ fn picture(
     let nodes = wanted
         .nodes
         .filter(|nodes| !nodes.is_empty())
-        .unwrap_or_else(|| vec![workspace.page]);
+        .unwrap_or_else(|| vec![page]);
     for id in &nodes {
-        workspace.session.document().get(*id)?;
+        document.get(*id)?;
     }
     let scale = wanted
         .scale
@@ -559,11 +575,10 @@ fn picture(
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         let bytes = match kind.as_str() {
-            "png" => studio.png(workspace, &nodes, scale)?,
+            "png" => studio.png(document, &nodes, scale)?,
             "svg" => {
-                let document = workspace.session.document().clone();
-                crate::render::svg::export(&document, &mut workspace.session.text, &nodes)?
-                    .into_bytes()
+                let text = studio.text.get_or_insert_default();
+                crate::render::svg::export(document, text, &nodes)?.into_bytes()
             }
             _ => return problem("\"path\" should end in .png or .svg"),
         };
@@ -571,7 +586,6 @@ fn picture(
         return Ok(json!({"saved": path, "bytes": bytes.len()}).into());
     }
     // Shots go into an agent's context, so they stay a sensible size.
-    let document = workspace.session.document();
     let roots = document
         .node(nodes[0])
         .filter(|n| n.kind == Kind::Page)
@@ -581,7 +595,7 @@ fn picture(
         .ok_or_else(|| Problem("the page is empty, so there is nothing to draw".to_owned()))?;
     let longest = area.width().max(area.height()).max(1.0) + 80.0;
     let scale = scale.min(LARGEST_SHOT / longest);
-    let png = studio.png(workspace, &nodes, scale)?;
+    let png = studio.png(document, &nodes, scale)?;
     Ok(Reply {
         value: json!({"area": corners(area), "scale": scale}),
         png: Some(png),

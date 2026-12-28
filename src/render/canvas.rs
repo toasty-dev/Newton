@@ -1,9 +1,10 @@
 use eframe::wgpu;
 use glifo::Glyph;
-use parley::{Layout, PositionedLayoutItem};
 use vello_gpu::color::{AlphaColor, Srgb};
 use vello_gpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
-use vello_gpu::kurbo::{Affine, BezPath, ParamCurve, Point, Rect, Shape, Stroke, Vec2, flatten};
+use vello_gpu::kurbo::{
+    Affine, BezPath, ParamCurve, PathEl, Point, Rect, Shape, Stroke, Vec2, flatten,
+};
 use vello_gpu::peniko::{BlendMode, Extend, Fill, ImageQuality, ImageSampler};
 use vello_gpu::{
     ClearSettings, Image, ImageSource, PaintType, RenderOptions, RenderSettings, RenderTarget,
@@ -11,7 +12,7 @@ use vello_gpu::{
     TextureId, TextureRegion,
 };
 
-use crate::geometry::decorations;
+use crate::layout::text::Shaped;
 
 use super::gpu::{DEEP, Gpu, GpuError};
 use super::shaders::{Lens, Placed, Shaders};
@@ -43,6 +44,8 @@ pub struct Canvas {
     layers: Vec<Layer>,
     draft: wgpu::Texture,
     backdrop: Option<wgpu::Texture>,
+    /// Trades places with `draft` when the picture moves.
+    spare: Option<wgpu::Texture>,
     started: bool,
     /// The finished picture in 8 bits.
     target: wgpu::Texture,
@@ -51,6 +54,14 @@ pub struct Canvas {
     pub quick_text: bool,
     shaders: Shaders,
     lent: Vec<TextureId>,
+}
+
+/// A finished picture, put away so the canvas can draw something else in between.
+#[derive(Debug)]
+pub struct Kept {
+    draft: wgpu::Texture,
+    target: wgpu::Texture,
+    background: Color,
 }
 
 /// A drawing put on hold while part of it is drawn separately.
@@ -88,6 +99,7 @@ impl Canvas {
             layers: Vec::new(),
             draft,
             backdrop: None,
+            spare: None,
             started: false,
             background: Color::TRANSPARENT,
             quick_text: false,
@@ -114,21 +126,97 @@ impl Canvas {
         if resized {
             self.draft = self.gpu.deep_texture(width.into(), height.into());
             self.target = self.gpu.texture(width.into(), height.into());
-            self.backdrop = None;
-            self.scene.reset_with(ResetOptions {
-                size: Some((width, height)),
-                ..Default::default()
-            });
-        } else {
-            self.scene.reset();
+            self.resize_scene();
         }
+        self.clean();
+        self.started = false;
+        self.background = background;
+        resized
+    }
+
+    fn resize_scene(&mut self) {
+        self.backdrop = None;
+        self.spare = None;
+        self.scene.reset_with(ResetOptions {
+            size: Some((self.draft.width() as u16, self.draft.height() as u16)),
+            ..Default::default()
+        });
+    }
+
+    fn clean(&mut self) {
+        self.scene.reset();
         self.layers.clear();
         for id in self.lent.drain(..) {
             self.bindings.remove(id);
         }
-        self.started = false;
-        self.background = background;
-        resized
+    }
+
+    /// Starts from the last finished picture, moved by whole pixels. What that uncovers still
+    /// has to be drawn, see [`Canvas::renew`].
+    pub fn resume(&mut self, across: i32, down: i32) {
+        self.clean();
+        self.started = true;
+        if (across, down) == (0, 0) {
+            return;
+        }
+        let size = self.draft.size();
+        let spare = self
+            .spare
+            .take()
+            .unwrap_or_else(|| self.gpu.deep_texture(size.width, size.height));
+        let place = |x: i32, y: i32| wgpu::Origin3d {
+            x: x.max(0).unsigned_abs(),
+            y: y.max(0).unsigned_abs(),
+            z: 0,
+        };
+        let part = wgpu::Extent3d {
+            width: size.width.saturating_sub(across.unsigned_abs()),
+            height: size.height.saturating_sub(down.unsigned_abs()),
+            depth_or_array_layers: 1,
+        };
+        if part.width > 0 && part.height > 0 {
+            let mut encoder = self
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: place(-across, -down),
+                    ..self.draft.as_image_copy()
+                },
+                wgpu::TexelCopyTextureInfo {
+                    origin: place(across, down),
+                    ..spare.as_image_copy()
+                },
+                part,
+            );
+            self.gpu.queue.submit([encoder.finish()]);
+        }
+        self.spare = Some(std::mem::replace(&mut self.draft, spare));
+    }
+
+    /// Wipes a part of the canvas and keeps what is drawn until the matching `pop` inside it.
+    pub fn renew(&mut self, area: Rect) {
+        self.scene.reset_transform();
+        self.scene.set_paint(self.background);
+        self.scene.fill_rect(&area);
+        self.push_clip(&area.to_path(0.1), Affine::IDENTITY, Fill::NonZero);
+    }
+
+    pub fn keep(&self) -> Kept {
+        Kept {
+            draft: self.draft.clone(),
+            target: self.target.clone(),
+            background: self.background,
+        }
+    }
+
+    pub fn restore(&mut self, kept: Kept) {
+        self.draft = kept.draft;
+        self.target = kept.target;
+        self.background = kept.background;
+        self.clean();
+        self.resize_scene();
     }
 
     pub fn fill(&mut self, path: &BezPath, transform: Affine, paint: impl Into<PaintType>) {
@@ -184,40 +272,42 @@ impl Canvas {
             .fill_blurred_rounded_rect_in(within, &area, radius, wide, hollow);
     }
 
-    pub fn text(&mut self, layout: &Layout<()>, transform: Affine, paint: &PaintType) {
-        for line in layout.lines() {
-            for item in line.items() {
-                let PositionedLayoutItem::GlyphRun(glyphs) = item else {
-                    continue;
-                };
-                self.scene.set_transform(transform);
-                self.scene.set_paint(paint.clone());
-                let run = glyphs.run();
-                let coords: Vec<i16> = run
-                    .normalized_coords()
-                    .iter()
-                    .map(|c| c.to_bits())
-                    .collect();
-                let mut builder = self
-                    .scene
-                    .glyph_run(&mut self.resources, run.font())
-                    .font_size(run.font_size())
-                    .hint(false)
-                    .atlas_cache(self.quick_text)
-                    .normalized_coords(&coords);
-                if let Some(angle) = run.synthesis().skew() {
-                    let slant = f64::from(angle).to_radians().tan();
-                    builder = builder.glyph_transform(Affine::skew(-slant, 0.0));
-                }
-                // Glyphs the font can't draw are left blank, like everywhere else.
-                let _ = builder.fill_glyphs(glyphs.positioned_glyphs().map(|glyph| Glyph {
-                    id: glyph.id,
-                    x: glyph.x,
-                    y: glyph.y,
-                }));
-                for bar in decorations(&glyphs) {
-                    self.scene.fill_rect(&bar);
-                }
+    /// Draws the letters that can show inside `view`, which is in canvas pixels.
+    pub fn text(&mut self, text: &Shaped, transform: Affine, paint: &PaintType, view: Rect) {
+        let seen = transform.inverse().transform_rect_bbox(view);
+        for run in text.runs() {
+            // Letters can reach well past their own advance and line.
+            let margin = f64::from(run.size) * 3.0;
+            let seen = seen.inflate(margin, margin);
+            if !run.area.inflate(0.01, 0.01).overlaps(seen) {
+                continue;
+            }
+            self.scene.set_transform(transform);
+            self.scene.set_paint(paint.clone());
+            let mut builder = self
+                .scene
+                .glyph_run(&mut self.resources, &run.font)
+                .font_size(run.size)
+                .hint(false)
+                .atlas_cache(self.quick_text)
+                .normalized_coords(&run.coords);
+            if let Some(slant) = run.slant {
+                builder = builder.glyph_transform(Affine::skew(-slant, 0.0));
+            }
+            let (from, to) = (seen.x0 as f32, seen.x1 as f32);
+            let letters = run
+                .letters
+                .iter()
+                .filter(|letter| letter.x <= to && letter.x + letter.advance >= from)
+                .map(|letter| Glyph {
+                    id: letter.id,
+                    x: letter.x,
+                    y: letter.y,
+                });
+            // Glyphs the font can't draw are left blank, like everywhere else.
+            let _ = builder.fill_glyphs(letters);
+            for bar in &run.bars {
+                self.scene.fill_rect(bar);
             }
         }
     }
@@ -634,10 +724,31 @@ fn close(scene: &mut Scene, layer: &Layer) {
     }
 }
 
+/// The box an outline is, when it is nothing more than an upright one.
+fn plain_box(path: &BezPath) -> Option<Rect> {
+    let [
+        PathEl::MoveTo(a),
+        PathEl::LineTo(b),
+        PathEl::LineTo(c),
+        PathEl::LineTo(d),
+        PathEl::ClosePath,
+    ] = path.elements()
+    else {
+        return None;
+    };
+    let corners = [Point::new(c.x, a.y), Point::new(a.x, c.y)];
+    (corners == [*b, *d] || corners == [*d, *b]).then(|| Rect::from_points(*a, *c))
+}
+
 fn open(scene: &mut Scene, layer: &Layer) {
     match layer {
         Layer::Clip(path, transform, rule) => {
             scene.set_transform(*transform);
+            // Letters under anything but a plain box go through a much slower route.
+            if let Some(area) = plain_box(path) {
+                scene.push_clip_rect(&area);
+                return;
+            }
             scene.set_fill_rule(*rule);
             // Unlike a clip layer, this doesn't squeeze what it holds through 8 bits.
             scene.push_clip_path(path);

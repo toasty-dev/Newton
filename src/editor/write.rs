@@ -14,6 +14,7 @@ use super::state::State;
 use super::theme;
 use crate::document::{NodeId, Text};
 use crate::geometry::{Along, overhang, text_layout};
+use crate::layout::text::Shaped;
 use crate::mcp::workspace::Workspace;
 
 #[derive(Debug)]
@@ -56,7 +57,7 @@ impl Placing {
     }
 }
 
-fn placed(workspace: &mut Workspace, id: NodeId) -> Option<(Arc<Layout<()>>, Placing, String)> {
+fn placed(workspace: &mut Workspace, id: NodeId) -> Option<(Arc<Shaped>, Placing, String)> {
     let document = Arc::clone(workspace.session.document());
     let node = document.node(id)?;
     let content = node.text.as_ref()?.content.clone();

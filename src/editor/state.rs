@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect as Area, TextureHandle, Vec2 as Shift};
-use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
+use vello_gpu::kurbo::{Point, Rect, Vec2};
 
 use super::pen::Pen;
 use super::stage::Gesture;
@@ -96,11 +96,6 @@ impl View {
         self.origin + Vec2::new(f64::from(at.x), f64::from(at.y)) / self.zoom
     }
 
-    /// From page coordinates to pixels of the canvas texture.
-    pub fn pixels(self, scale: f64) -> Affine {
-        Affine::scale(self.zoom * scale) * Affine::translate(-self.origin.to_vec2())
-    }
-
     pub fn pan(&mut self, shift: Shift) {
         self.origin -= Vec2::new(f64::from(shift.x), f64::from(shift.y)) / self.zoom;
     }
@@ -171,8 +166,8 @@ pub struct State {
     pub clipboard: Fragment,
     pub notice: Option<Notice>,
     pub requests: Vec<Request>,
-    /// Small pictures of components, with the revision each was drawn at.
-    pub previews: HashMap<NodeId, (u64, TextureHandle)>,
+    /// Small pictures of components, with a document each still matches.
+    pub previews: HashMap<NodeId, (Arc<Document>, TextureHandle)>,
     /// Components on screen whose picture is missing or old.
     pub outdated: Vec<NodeId>,
 }

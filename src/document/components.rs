@@ -431,7 +431,7 @@ impl Document {
                 before
                     .nodes
                     .get(id)
-                    .is_none_or(|old| !Arc::ptr_eq(old, node))
+                    .is_none_or(|old| !Arc::ptr_eq(old, node) && !self.only_moved(old, node))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -472,6 +472,21 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Whether a node just sits somewhere else in a place where nothing arranges itself around it.
+    fn only_moved(&self, before: &Node, after: &Node) -> bool {
+        let free = |node: &Node| {
+            node.layout.is_none() && matches!(node.kind, Kind::Page | Kind::Section | Kind::Frame)
+        };
+        after.parent.is_some()
+            && self.ancestors(after.id).all(free)
+            && *before
+                == Node {
+                    x: before.x,
+                    y: before.y,
+                    ..after.clone()
+                }
     }
 
     /// Rebuilds the outermost instances under `root` whose components changed.

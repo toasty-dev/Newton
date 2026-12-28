@@ -145,6 +145,13 @@ fn answer(
                     .map(Reply::from)
                     .map_err(|e| Problem(e.to_string()));
             }
+            if tools::draws(&request.tool) {
+                let document = Arc::clone(workspace.session.document());
+                let page = workspace.page;
+                // The window can't draw a frame while this is locked.
+                drop(workspace);
+                return tools::picture(&document, page, studio, &request.tool, request.arguments);
+            }
             let reply = tools::call(&mut workspace, studio, &request.tool, request.arguments);
             drop(workspace);
             reply

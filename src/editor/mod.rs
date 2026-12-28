@@ -38,7 +38,7 @@ use crate::import::figma::Imported;
 use crate::mcp::live::{self, Door};
 use crate::mcp::workspace::Workspace;
 use commands::Command;
-use picture::Picture;
+use picture::{Picture, Scene};
 use state::{Library, Mode, Request, State, Tool};
 
 const AUTOSAVE: f64 = 1.0;
@@ -133,6 +133,11 @@ impl App {
     /// The open design, for driving the editor from outside.
     pub fn workspace(&self) -> Option<Arc<Mutex<Workspace>>> {
         self.desk.as_ref().map(|desk| Arc::clone(&desk.workspace))
+    }
+
+    /// The device frames are drawn on, for measuring how long they take.
+    pub fn gpu(&self) -> eframe::wgpu::Device {
+        self.render.device.clone()
     }
 
     /// Where a point of the page is in the window.
@@ -585,7 +590,6 @@ fn previews(ctx: &Context, workspace: &mut Workspace, state: &mut State, picture
         return;
     }
     let document = Arc::clone(workspace.session.document());
-    let revision = workspace.session.revision();
     let Some(area) = document.bounds(id) else {
         return;
     };
@@ -597,12 +601,12 @@ fn previews(ctx: &Context, workspace: &mut Workspace, state: &mut State, picture
         let pixels = egui::ColorImage::from_rgba_unmultiplied(size, drawn.as_raw());
         let options = egui::TextureOptions::LINEAR;
         // Replacing the texture would blank it for a frame, since the old one is already queued.
-        if let Some((shown, texture)) = state.previews.get_mut(&id) {
+        if let Some((drawn, texture)) = state.previews.get_mut(&id) {
             texture.set(pixels, options);
-            *shown = revision;
+            *drawn = document;
         } else {
             let texture = ctx.load_texture("component", pixels, options);
-            state.previews.insert(id, (revision, texture));
+            state.previews.insert(id, (document, texture));
         }
     }
     ctx.request_repaint();
@@ -637,33 +641,26 @@ fn canvas(ui: &Ui, state: &mut State, workspace: &mut Workspace, picture: &mut P
     let scale = f64::from(ui.ctx().pixels_per_point());
     let pixels = |side: f32| (f64::from(side) * scale).round() as u16;
     let size = (pixels(area.width()), pixels(area.height()));
-    let view = state.view;
-    let key = vec![
-        workspace.session.revision(),
-        u64::from(workspace.page.0),
-        view.origin.x.to_bits(),
-        view.origin.y.to_bits(),
-        view.zoom.to_bits(),
-        scale.to_bits(),
-        u64::from(size.0),
-        u64::from(size.1),
-    ];
-    let document = Arc::clone(workspace.session.document());
-    let backdrop = picture::backdrop(&document, workspace.page);
-    let page = workspace.page;
-    let text = &mut workspace.session.text;
-    let drawn = picture.refresh(key, size, backdrop, |painter| {
-        painter.canvas.quick_text = true;
-        picture::page(painter, &document, text, page, view.pixels(scale))
-    });
-    state.attempt(drawn.map_err(|e| Problem(e.0)));
+    let asked = state.view.origin;
+    let scene = Scene {
+        document: Arc::clone(workspace.session.document()),
+        page: workspace.page,
+        origin: asked,
+        zoom: state.view.zoom * scale,
+        size: (size.0.max(1), size.1.max(1)),
+    };
+    let drawn = picture.page(scene, &mut workspace.session.text);
+    let drawn = state.attempt(drawn.map_err(|e| Problem(e.0)));
     ui.painter().image(
         picture.texture,
         area,
         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE,
     );
+    // Outlines and handles follow the picture, which sits on whole pixels.
+    state.view.origin = drawn.unwrap_or(asked);
     stage::overlay(ui, state, workspace);
+    state.view.origin = asked;
 }
 
 fn rail(ui: &mut Ui, state: &mut State) {
