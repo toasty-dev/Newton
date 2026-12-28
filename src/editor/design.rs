@@ -738,15 +738,18 @@ impl Panel<'_> {
                 let mut apart = ui.data(|data| data.get_temp::<bool>(open)).unwrap_or(!even);
                 ui.horizontal(|ui| {
                     let now = self.shared_number(|node| f64::from(node.opacity) * 100.0);
+                    let width = if rounds { 103.0 } else { HALF };
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     let label = "Opacity ";
-                    if let Some(percent) = number(ui, label, "Opacity", HALF, now, Range::PERCENT) {
+                    if let Some(percent) = number(ui, label, "Opacity", width, now, Range::PERCENT)
+                    {
                         self.change("opacity", |node| node.opacity = (percent / 100.0) as f32);
                     }
                     if rounds {
                         let now = self.shared_number(|node| node.radius[0]).filter(|_| even);
                         let label = "Radius ";
                         if let Some(radius) =
-                            number(ui, label, "Corner radius", 82.0, now, Range::SIZE)
+                            number(ui, label, "Corner radius", 101.0, now, Range::SIZE)
                         {
                             self.change("radius", |node| node.radius = [radius; 4]);
                         }

@@ -20,6 +20,8 @@ Common properties: name, x, y, width, height, rotation, visible, opacity (0 to 1
 - text on a path: a text node with an outline as above and a width and height runs along that outline in one line. `text_on_path` does the same with an existing shape. In "text", path_start (0 to 1) is where it begins, path_flip puts it on the other side, align places it around the start, and vertical top|middle|bottom puts it above, on or below the path.
 - section: gathers related screens on a page, with a label and a background. It goes directly on a page or in another section, holds frames or anything else, and never lays out, clips or resizes its contents.
 
+To change the size of something finished, use `scale_nodes`: it scales text, strokes, corners and spacing too, where changing width and height only changes the box.
+
 ## Auto layout
 Prefer it over absolute positions. On a frame or component: layout {"direction":"row|column","gap":8,"padding":16 or [top,right,bottom,left],"distribute":"start|center|end|space_between","align":"start|center|end","wrap":false}.
 Any child's width or height can be a number, "hug" (fit content) or "fill" (share the space left). Frames with layout hug by default. Set floating to true to place a child freely.

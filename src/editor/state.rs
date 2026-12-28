@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect as Area, TextureHandle, Vec2 as Shift};
 use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
@@ -6,13 +7,15 @@ use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
 use super::pen::Pen;
 use super::stage::Gesture;
 use super::write::Writing;
-use crate::document::{Fragment, Kind, NodeId, Problem};
+use crate::document::{Document, Fragment, Kind, NodeId, Problem};
 use crate::mcp::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
     #[default]
     Select,
+    /// Selects like `Select`, but its handles scale everything inside too.
+    Scale,
     Hand,
     Frame,
     Section,
@@ -35,13 +38,13 @@ impl Tool {
             Self::Ellipse => Some(Kind::Ellipse),
             Self::Line => Some(Kind::Line),
             Self::Text => Some(Kind::Text),
-            Self::Select | Self::Hand | Self::PathText | Self::Pen => None,
+            Self::Select | Self::Scale | Self::Hand | Self::PathText | Self::Pen => None,
         }
     }
 
     /// Whether clicks select what is under them.
     pub const fn picks(self) -> bool {
-        matches!(self, Self::Select)
+        matches!(self, Self::Select | Self::Scale)
     }
 }
 
@@ -57,6 +60,16 @@ pub enum Library {
     #[default]
     Layers,
     Components,
+}
+
+/// What the scale field started from, so changing it again never adds up.
+#[derive(Clone, Debug)]
+pub struct Scaling {
+    pub start: Arc<Document>,
+    pub ids: Vec<NodeId>,
+    pub percent: f64,
+    /// The revision the last change left behind; another one means something else was edited.
+    pub revision: u64,
 }
 
 /// Which part of the page the canvas shows.
@@ -145,6 +158,9 @@ pub struct State {
     /// Where that left the view, to do it again if the window changes size before it moves.
     pub fitted: Option<(Point, f64)>,
     pub gesture: Gesture,
+    pub scaling: Option<Scaling>,
+    /// The scale field should take the keyboard.
+    pub type_scale: bool,
     pub writing: Option<Writing>,
     pub pen: Option<Pen>,
     pub hovered: Option<NodeId>,
@@ -175,6 +191,8 @@ impl Default for State {
             fit: true,
             fitted: None,
             gesture: Gesture::None,
+            scaling: None,
+            type_scale: false,
             writing: None,
             pen: None,
             hovered: None,

@@ -354,6 +354,29 @@ pub enum Effect {
     Glass(Glass),
 }
 
+impl Effect {
+    pub(super) fn scale(&mut self, by: f64) {
+        match self {
+            Self::DropShadow(shadow) | Self::InnerShadow(shadow) => {
+                shadow.x *= by;
+                shadow.y *= by;
+                shadow.blur *= by;
+                shadow.spread *= by;
+            }
+            Self::LayerBlur { radius } | Self::BackgroundBlur { radius } => *radius *= by,
+            Self::Noise(noise) => noise.size *= by,
+            Self::Texture(texture) => {
+                texture.size *= by;
+                texture.radius *= by;
+            }
+            Self::Glass(glass) => {
+                glass.depth *= by;
+                glass.frost *= by;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Grain {
@@ -803,6 +826,8 @@ pub struct Node {
 
     /// For instances, the component this is a copy of.
     pub component: Option<NodeId>,
+    /// For instances, how much larger than the component this is.
+    pub scale: f64,
     /// For components in a variant set, such as `{"State": "Hover"}`.
     pub variant: BTreeMap<String, String>,
     /// For nodes inside an instance, the node in the component this mirrors.
@@ -843,6 +868,7 @@ impl Default for Node {
             outline: None,
             operation: BooleanOperation::Union,
             component: None,
+            scale: 1.0,
             variant: BTreeMap::new(),
             source: None,
             overrides: BTreeSet::new(),

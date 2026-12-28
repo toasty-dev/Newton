@@ -113,8 +113,9 @@ const SHORTCUTS: [(Command, KeyboardShortcut); 28] = [
     (Command::ZoomOut, keys(CTRL, Key::Minus)),
 ];
 
-const TOOLS: [(Tool, KeyboardShortcut); 10] = [
+const TOOLS: [(Tool, KeyboardShortcut); 11] = [
     (Tool::Select, keys(PLAIN, Key::V)),
+    (Tool::Scale, keys(PLAIN, Key::K)),
     (Tool::Hand, keys(PLAIN, Key::H)),
     (Tool::Frame, keys(PLAIN, Key::F)),
     (Tool::Section, keys(SHIFT, Key::S)),
@@ -406,6 +407,7 @@ pub fn keyboard(ctx: &Context, state: &mut State, workspace: &mut Workspace) {
         });
         if pressed && state.pen.is_none() {
             state.tool = tool;
+            state.type_scale = tool == Tool::Scale;
         }
     }
     nudge(ctx, state, workspace);
@@ -661,4 +663,10 @@ fn flatten(document: &mut Document, id: NodeId, shape: Silhouette) -> Result<Nod
         ..node
     };
     document.replace(id, flat)
+}
+
+/// Scales nodes and everything in them, keeping their top left corner in place.
+pub fn scale(document: &mut Document, ids: &[NodeId], percent: f64) -> Result<(), Problem> {
+    let corner = document.bounds_of(ids).unwrap_or_default().origin();
+    document.scale(ids, percent / 100.0, corner, corner)
 }

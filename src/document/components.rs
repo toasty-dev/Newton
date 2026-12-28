@@ -226,6 +226,7 @@ impl Document {
         if let Some(node) = self.raw(instance) {
             node.kind = Kind::Frame;
             node.component = None;
+            node.scale = 1.0;
             node.overrides.clear();
         }
         let inside = self.subtree(instance);
@@ -285,9 +286,10 @@ impl Document {
         let Some(old) = self.node(instance).cloned() else {
             return;
         };
-        let Some(component) = old.component.and_then(|c| self.node(c)).cloned() else {
+        let Some(component) = old.component.and_then(|c| self.node(c)) else {
             return;
         };
+        let component = self.scaled(component, old.scale);
         let mut previous = Previous::default();
         for child in &old.children {
             self.collect(*child, "", &mut previous);
@@ -306,6 +308,7 @@ impl Document {
             pin_x: old.pin_x,
             pin_y: old.pin_y,
             component: Some(component.id),
+            scale: old.scale,
             variant: BTreeMap::new(),
             source: old.source,
             overrides: BTreeSet::new(),
@@ -318,7 +321,7 @@ impl Document {
         node.children = component
             .children
             .iter()
-            .map(|child| self.mirror(*child, instance, "", &mut previous))
+            .map(|child| self.mirror(*child, (instance, old.scale), "", &mut previous))
             .collect();
         self.put(node);
         self.stretch(instance, size.0, size.1);
@@ -342,13 +345,14 @@ impl Document {
     fn mirror(
         &mut self,
         source: NodeId,
-        parent: NodeId,
+        (parent, scale): (NodeId, f64),
         path: &str,
         previous: &mut Previous,
     ) -> NodeId {
-        let Some(original) = self.node(source).cloned() else {
+        let Some(original) = self.node(source) else {
             return source;
         };
+        let original = self.scaled(original, scale);
         let path = format!("{path}/{}", original.name);
         let old = previous
             .by_source
@@ -367,11 +371,15 @@ impl Document {
             node.take_overrides(old);
         }
         let mut inside = original.children;
+        let mut scale = scale;
         // A nested instance that was pointed elsewhere mirrors its new component.
         if node.kind == Kind::Instance
             && node.overrides.contains(&Field::Component)
-            && let Some(other) = node.component.and_then(|c| self.node(c)).cloned()
+            && let Some(other) = node.component.and_then(|c| self.node(c))
         {
+            // Its contents come straight from that component, so they take the whole scale.
+            scale = node.scale;
+            let other = self.scaled(other, scale);
             inside.clone_from(&other.children);
             let held = Node {
                 overrides: node.overrides.clone(),
@@ -389,6 +397,7 @@ impl Document {
                 pin_x: node.pin_x,
                 pin_y: node.pin_y,
                 component: node.component,
+                scale,
                 source: node.source,
                 variant: BTreeMap::new(),
                 ..other
@@ -406,7 +415,7 @@ impl Document {
         });
         node.children = inside
             .iter()
-            .map(|child| self.mirror(*child, id, &path, previous))
+            .map(|child| self.mirror(*child, (id, scale), &path, previous))
             .collect();
         self.put(node);
         self.stretch(id, size.0, size.1);

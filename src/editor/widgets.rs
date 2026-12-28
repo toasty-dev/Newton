@@ -1,8 +1,8 @@
 //! Controls the panels share.
 
 use eframe::egui::{
-    Align, Align2, Button, Color32, DragValue, Frame, Layout, Margin, Response, RichText, Role,
-    Sense, Stroke, Ui, Vec2, WidgetInfo, vec2,
+    Align, Align2, Button, Color32, DragValue, Frame, Key, Layout, Margin, Modifiers, Response,
+    RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, vec2,
 };
 
 use super::theme;
@@ -124,6 +124,18 @@ pub fn number(
     value: Option<f64>,
     range: Range,
 ) -> Option<f64> {
+    number_field(ui, label, name, width, value, range).1
+}
+
+/// Like [`number`], with the field itself.
+pub fn number_field(
+    ui: &mut Ui,
+    label: impl Into<RichText>,
+    name: &str,
+    width: f32,
+    value: Option<f64>,
+    range: Range,
+) -> (Response, Option<f64>) {
     let mut now = value.unwrap_or_default();
     let mixed = value.is_none();
     let field = DragValue::new(&mut now)
@@ -141,15 +153,18 @@ pub fn number(
             }
         })
         .custom_parser(|text| calculate(text.trim_end_matches(['%', '°', ' '])));
-    let response = ui
-        .allocate_ui_with_layout(
-            vec2(width, 26.0),
-            Layout::top_down_justified(Align::LEFT),
-            |ui| ui.add(field),
-        )
-        .inner
-        .on_hover_text(name);
-    response.changed().then_some(now)
+    // A long number is cut off: growing would push the panel aside and move the canvas.
+    let (area, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let layout = Layout::top_down_justified(Align::LEFT);
+    let mut inside = ui.new_child(UiBuilder::new().max_rect(area).layout(layout));
+    inside.shrink_clip_rect(area);
+    let response = inside.add(field).on_hover_text(name);
+    if response.lost_focus() {
+        // Otherwise the canvas would act on the same key.
+        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+    }
+    let changed = response.changed().then_some(now);
+    (response, changed)
 }
 
 /// Lets fields take small sums such as `120+16` or `390/2`.

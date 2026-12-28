@@ -31,6 +31,7 @@ pub mod icon {
     pub const HAND: char = '\u{e1d7}';
     pub const FRAME: char = '\u{e291}';
     pub const SECTION: char = '\u{e4a2}';
+    pub const SCALE: char = '\u{e2ec}';
     pub const RECTANGLE: char = '\u{e167}';
     pub const ELLIPSE: char = '\u{e076}';
     pub const LINE: char = '\u{e51d}';

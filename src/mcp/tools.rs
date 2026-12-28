@@ -234,6 +234,17 @@ pub const TOOLS: &[Tool] = &[
         &["component"],
     ),
     write(
+        "scale_nodes",
+        "Resizes nodes with everything in them in proportion: text, strokes, corners, effects and spacing. Their top left corner stays in place.",
+        || {
+            json!({
+                "nodes": ids("Node ids"),
+                "by": {"type": "number", "description": "2 doubles the size, 0.5 halves it"}
+            })
+        },
+        &["nodes", "by"],
+    ),
+    write(
         "text_on_path",
         "Turns a shape, line or path into text that runs along its outline. Returns the id of the text.",
         || {
@@ -788,6 +799,7 @@ fn change(workspace: &mut Workspace, name: &str, arguments: Value) -> Result<Val
             Ok(json!({"nodes": freed}))
         }
         "create_variant_set" => create_variant_set(session, arguments),
+        "scale_nodes" => scale_nodes(session, arguments),
         "text_on_path" => text_on_path(session, arguments),
         "boolean_operation" => {
             #[derive(Deserialize)]
@@ -833,6 +845,24 @@ fn update_nodes(session: &mut Session, arguments: Value) -> Result<Value, Proble
         Ok(())
     })?;
     Ok(json!({"updated": count}))
+}
+
+fn scale_nodes(session: &mut Session, arguments: Value) -> Result<Value, Problem> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Arguments {
+        nodes: Vec<NodeId>,
+        by: f64,
+    }
+    let wanted: Arguments = read_arguments(arguments)?;
+    session.edit(|document| {
+        for id in &wanted.nodes {
+            document.get(*id)?;
+        }
+        let area = document.bounds_of(&wanted.nodes).unwrap_or_default();
+        document.scale(&wanted.nodes, wanted.by, area.origin(), area.origin())
+    })?;
+    Ok(json!({"scaled": wanted.nodes.len()}))
 }
 
 fn text_on_path(session: &mut Session, arguments: Value) -> Result<Value, Problem> {

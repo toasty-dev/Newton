@@ -1,11 +1,16 @@
 //! The bar across the top. Its middle follows the tool and selection.
 
+use std::sync::Arc;
+
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{Align, Button, Layout, Ui, containers::menu};
 
-use super::commands::{Command, Side};
-use super::state::{Request, State, Tool};
+use super::commands::{self, Command, Side};
+use super::stage;
+use super::state::{Request, Scaling, State, Tool};
 use super::theme::{self, icon};
-use super::widgets::{icon_button, menu_button, sized_icon};
+use super::widgets::{Range, icon_button, menu_button, number_field, sized_icon};
 use crate::document::{BooleanOperation, Direction, Kind, Node};
 use crate::mcp::workspace::Workspace;
 
@@ -31,6 +36,8 @@ pub fn show(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
         ui.separator();
         if state.tool == Tool::Frame {
             screens(ui, state, workspace);
+        } else if state.tool == Tool::Scale {
+            scale(ui, state, workspace);
         } else {
             options(ui, state, workspace);
         }
@@ -130,6 +137,67 @@ fn options(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
         }
         ui.add_space(8.0);
     }
+}
+
+/// Scales the selection by a typed, dragged or ready-made amount.
+fn scale(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
+    let document = Arc::clone(workspace.session.document());
+    let ids = document.outermost(&workspace.selection);
+    let usable = !ids.is_empty()
+        && ids
+            .iter()
+            .all(|id| document.node(*id).is_some_and(|node| node.source.is_none()));
+    let revision = workspace.session.revision();
+    let mut scaling = state
+        .scaling
+        .take()
+        .filter(|scaling| scaling.revision == revision && scaling.ids == ids)
+        .unwrap_or(Scaling {
+            start: document,
+            ids,
+            percent: 100.0,
+            revision,
+        });
+    let focus = std::mem::take(&mut state.type_scale);
+    ui.add_enabled_ui(usable, |ui| {
+        let range = Range {
+            least: 1.0,
+            most: 10_000.0,
+            speed: 1.0,
+            suffix: "%",
+        };
+        let now = Some(scaling.percent);
+        let (field, typed) = number_field(ui, "Scale  ", "Scale", 110.0, now, range);
+        if focus {
+            field.request_focus();
+            // With the old amount selected, typing replaces it.
+            let mut text = TextEditState::default();
+            let shown = CCursor::new(stage::short(scaling.percent).len() + range.suffix.len());
+            let all = CCursorRange::two(CCursor::new(0), shown);
+            text.cursor.set_char_range(Some(all));
+            text.store(ui.ctx(), field.id);
+        }
+        if let Some(percent) = typed {
+            let result = workspace.session.edit_merged("scale", |document| {
+                document.clone_from(&scaling.start);
+                commands::scale(document, &scaling.ids, percent)
+            });
+            if state.attempt(result).is_some() {
+                scaling.percent = percent;
+                scaling.revision = workspace.session.revision();
+            }
+        }
+        for percent in [50.0, 75.0, 125.0, 150.0, 200.0] {
+            let button = Button::new(format!("{percent}%")).frame_when_inactive(false);
+            if ui.add(button).clicked() {
+                let result = workspace
+                    .session
+                    .edit(|document| commands::scale(document, &scaling.ids, percent));
+                state.attempt(result);
+            }
+        }
+    });
+    state.scaling = Some(scaling);
 }
 
 fn screens(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {

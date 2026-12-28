@@ -103,11 +103,12 @@ impl Node {
 }
 
 /// Fields that describe the tree itself and only change through their own operations.
-const STRUCTURE: [(&str, &str); 6] = [
+const STRUCTURE: [(&str, &str); 7] = [
     ("id", "ids never change"),
     ("type", "a node's type can't change"),
     ("parent", "move the node instead"),
     ("children", "create, move or delete the children instead"),
+    ("scale", "use the scale_nodes tool"),
     ("source", "it is managed by Newton"),
     ("overrides", "it is managed by Newton"),
 ];

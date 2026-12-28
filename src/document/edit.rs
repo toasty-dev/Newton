@@ -534,6 +534,7 @@ impl Document {
                 // Without its component there is nothing left to follow.
                 if node.component.is_none() {
                     node.kind = Kind::Frame;
+                    node.scale = 1.0;
                 }
             }
             node.source = node.source.map(|s| new_ids.get(&s).copied().unwrap_or(s));
@@ -623,6 +624,86 @@ impl Document {
                 ..plain
             },
         )
+    }
+
+    /// A node with every measurement in it multiplied, its position included.
+    pub(super) fn scaled(&self, node: &Node, by: f64) -> Node {
+        let mut node = node.clone();
+        if (by - 1.0).abs() < 1e-9 {
+            return node;
+        }
+        for value in [&mut node.x, &mut node.y, &mut node.width, &mut node.height]
+            .into_iter()
+            .chain(&mut node.radius)
+        {
+            *value *= by;
+        }
+        if let Some(stroke) = &mut node.stroke {
+            stroke.width *= by;
+            stroke.dash.iter_mut().for_each(|dash| *dash *= by);
+        }
+        node.effects.iter_mut().for_each(|effect| effect.scale(by));
+        if let Some(layout) = &mut node.layout {
+            layout.gap *= by;
+            layout.padding.iter_mut().for_each(|side| *side *= by);
+        }
+        if let Some(text) = &mut node.text {
+            // A saved style has one size, so scaled text keeps a copy of its own.
+            text.style = self.text_style(text).clone();
+            text.saved_style = None;
+            text.style.size *= by;
+            text.style.letter_spacing *= by;
+        }
+        if node.kind == Kind::Instance {
+            node.scale *= by;
+        }
+        node
+    }
+
+    /// Scales nodes with everything in them: sizes, text, strokes, corners, effects and spacing.
+    /// The point `from` on the page ends up at `to`.
+    pub fn scale(
+        &mut self,
+        ids: &[NodeId],
+        by: f64,
+        from: Point,
+        to: Point,
+    ) -> Result<(), Problem> {
+        if !(0.01..=100.0).contains(&by) {
+            return problem("scaling goes from 0.01 to 100 times");
+        }
+        let middle = |document: &Self, id| {
+            let at = document.get(id)?;
+            Ok(document.world(id) * Point::new(at.width / 2.0, at.height / 2.0))
+        };
+        for id in self.outermost(ids) {
+            let node = self.get(id)?;
+            if node.source.is_some() {
+                return problem("parts of an instance can't be scaled; scale the whole instance");
+            }
+            let Some(parent) = node.parent else {
+                return problem("pages can't be scaled");
+            };
+            let center = to + (middle(self, id)? - from) * by;
+            for inner in self.subtree(id) {
+                let scaled = self.scaled(self.get(inner)?, by);
+                if scaled.width.max(scaled.height) > 1e6 {
+                    return problem("that would be too large");
+                }
+                self.put(scaled);
+            }
+            let inside = self.world(parent).inverse() * center;
+            if let Some(node) = self.raw(id) {
+                node.x = tidy(inside.x - node.width / 2.0);
+                node.y = tidy(inside.y - node.height / 2.0);
+                for sizing in [&mut node.sizing_x, &mut node.sizing_y] {
+                    if *sizing == Sizing::Fill {
+                        *sizing = Sizing::Fixed;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Copies nodes in place, each directly in front of its original.

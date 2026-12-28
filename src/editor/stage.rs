@@ -56,6 +56,7 @@ pub struct Change {
 enum What {
     Move { ids: Vec<NodeId> },
     Resize { ids: Vec<NodeId>, x: i8, y: i8 },
+    Scale { ids: Vec<NodeId>, x: i8, y: i8 },
     LineEnd { id: NodeId, last: bool },
     Rotate { ids: Vec<NodeId>, center: Point },
     Draw { kind: Kind, parent: NodeId },
@@ -477,6 +478,7 @@ fn begin(ui: &Ui, state: &mut State, workspace: &mut Workspace, origin: Pos2, he
     let ids = workspace.session.document().outermost(&workspace.selection);
     if let Some(handle) = handle_at(state, workspace, origin) {
         let what = match handle {
+            Handle::Resize(x, y) if state.tool == Tool::Scale => What::Scale { ids, x, y },
             Handle::Resize(x, y) => What::Resize { ids, x, y },
             Handle::LineEnd(last) => What::LineEnd { id: ids[0], last },
             Handle::Rotate => {
@@ -630,6 +632,7 @@ fn apply(
                 stretch(document, &ids, resized)
             })
         }
+        What::Scale { ids, x, y } => scale(workspace, change, (&ids, (x, y)), at, reach, held),
         What::LineEnd { id, last } => {
             let node = start.get(id)?;
             let world = start.world(id);
@@ -677,6 +680,38 @@ fn apply(
             Ok(())
         }
     }
+}
+
+fn scale(
+    workspace: &mut Workspace,
+    change: &mut Change,
+    (ids, sides): (&[NodeId], (i8, i8)),
+    at: Point,
+    reach: f64,
+    held: Keys,
+) -> Result<(), Problem> {
+    let start = Arc::clone(&change.start);
+    let held = Keys {
+        shift: true,
+        ..held
+    };
+    let Resized { before, after } = resized(&start, ids, sides, change, at, reach, held);
+    let by = if before.width() > 0.0 {
+        after.width() / before.width()
+    } else if before.height() > 0.0 {
+        after.height() / before.height()
+    } else {
+        1.0
+    };
+    let within = match ids {
+        [id] => start.world(*id),
+        _ => Affine::IDENTITY,
+    };
+    let (from, to) = (within * before.center(), within * after.center());
+    workspace.session.edit_merged("change", |document| {
+        document.clone_from(&start);
+        document.scale(ids, by.clamp(0.01, 100.0), from, to)
+    })
 }
 
 fn rotate(

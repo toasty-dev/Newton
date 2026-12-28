@@ -670,7 +670,10 @@ fn rail(ui: &mut Ui, state: &mut State) {
     use theme::icon;
     ui.spacing_mut().item_spacing.y = 4.0;
     let families: [&[(Tool, char, &str)]; 8] = [
-        &[(Tool::Select, icon::SELECT, "Select")],
+        &[
+            (Tool::Select, icon::SELECT, "Select"),
+            (Tool::Scale, icon::SCALE, "Scale"),
+        ],
         &[(Tool::Hand, icon::HAND, "Move around")],
         &[
             (Tool::Frame, icon::FRAME, "Frame"),
