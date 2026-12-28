@@ -351,24 +351,13 @@ impl From<Value> for Reply {
 /// Creates the painter on first use, since most calls never draw.
 #[derive(Debug, Default)]
 pub struct Studio {
-    gpu: Option<Gpu>,
     painter: Option<Painter>,
 }
 
 impl Studio {
-    pub const fn sharing(gpu: Gpu) -> Self {
-        Self {
-            gpu: Some(gpu),
-            painter: None,
-        }
-    }
-
     fn painter(&mut self) -> Result<&mut Painter, Problem> {
         if self.painter.is_none() {
-            let gpu = match &self.gpu {
-                Some(gpu) => gpu.clone(),
-                None => Gpu::headless().map_err(|e| Problem(e.0))?,
-            };
+            let gpu = Gpu::headless().map_err(|e| Problem(e.0))?;
             self.painter = Some(Painter::new(gpu));
         }
         self.painter

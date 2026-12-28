@@ -147,7 +147,7 @@ impl App {
         let picture = Picture::new(&self.render);
         let workspace = Arc::new(Mutex::new(workspace));
         let again = ctx.clone();
-        let door = live::listen(&workspace, picture.gpu().clone(), move || {
+        let door = live::listen(&workspace, move || {
             again.request_repaint();
         });
         let mut state = State::default();

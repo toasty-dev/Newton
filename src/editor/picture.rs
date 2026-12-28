@@ -20,10 +20,6 @@ pub struct Picture {
 }
 
 impl Picture {
-    pub const fn gpu(&self) -> &Gpu {
-        self.painter.canvas.gpu()
-    }
-
     pub fn new(state: &RenderState) -> Self {
         let gpu = Gpu {
             device: state.device.clone(),

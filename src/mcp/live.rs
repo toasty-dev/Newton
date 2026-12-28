@@ -21,7 +21,6 @@ use super::tools::{self, Reply, Studio};
 use super::workspace::Workspace;
 use crate::document::file::runtime_folder;
 use crate::document::{Problem, problem};
-use crate::render::gpu::Gpu;
 
 /// Room for embedded images, while a runaway client still can't use up the memory.
 const LARGEST_MESSAGE: u64 = 128 * 1024 * 1024;
@@ -75,7 +74,6 @@ impl Drop for Door {
 /// Answers agents on a background thread, so it works even while the window is hidden.
 pub fn listen(
     workspace: &Arc<Mutex<Workspace>>,
-    gpu: Gpu,
     changed: impl Fn() + Send + 'static,
 ) -> Result<Door, Problem> {
     let path = runtime_folder()?.join(format!(
@@ -98,7 +96,9 @@ pub fn listen(
     // Holding the workspace itself here would keep a closed design's file locked.
     let workspace = Arc::downgrade(workspace);
     let listener = std::thread::spawn(move || {
-        let mut studio = Studio::sharing(gpu.clone());
+        // Never the window's device: wgpu stops the app if one thread draws while the other
+        // resizes the window.
+        let mut studio = Studio::default();
         for stream in listener.incoming().flatten() {
             let open = workspace.upgrade();
             let Some(workspace) = open.filter(|_| !shut.load(Ordering::Acquire)) else {
@@ -110,7 +110,7 @@ pub fn listen(
                 answer(&stream, &workspace, &mut studio, &changed);
             }));
             if answered.is_err() {
-                studio = Studio::sharing(gpu.clone());
+                studio = Studio::default();
             }
         }
     });
