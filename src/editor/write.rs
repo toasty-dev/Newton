@@ -7,13 +7,13 @@ use eframe::egui::{
     Event, EventFilter, Id, ImeEvent, Key, Modifiers, Painter, PointerButton, Rect as Area, Shape,
     Stroke, Ui, output::IMEOutput,
 };
-use parley::{Affinity, Cursor, Layout, Selection};
+use parley::{Affinity, BoundingBox, Cursor, Layout, Selection};
 use vello_gpu::kurbo::{Affine, Point};
 
 use super::state::State;
 use super::theme;
 use crate::document::{NodeId, Text};
-use crate::geometry::text_layout;
+use crate::geometry::{Along, overhang, text_layout};
 use crate::mcp::workspace::Workspace;
 
 #[derive(Debug)]
@@ -24,16 +24,50 @@ pub struct Writing {
 }
 
 /// Where the text's own coordinates sit on the page.
-fn placed(workspace: &mut Workspace, id: NodeId) -> Option<(Arc<Layout<()>>, Affine, String)> {
+struct Placing {
+    world: Affine,
+    along: Option<Along>,
+    size: (f64, f64),
+    /// How far letters reach from their path.
+    overhang: f64,
+}
+
+impl Placing {
+    fn on_page(&self, at: Point) -> Point {
+        let bend = self
+            .along
+            .as_ref()
+            .map_or(Affine::IDENTITY, |a| a.place(at.x));
+        self.world * bend * at
+    }
+
+    /// A page point in the text's own coordinates, and whether it is on the text.
+    fn in_text(&self, at: Point, slack: f64) -> (Point, bool) {
+        let local = self.world.inverse() * at;
+        if let Some(along) = &self.along {
+            let (inside, away) = along.locate(local);
+            return (inside, away <= self.overhang + slack);
+        }
+        let near = |at: f64, size: f64| at >= -slack && at <= size + slack;
+        (
+            local,
+            near(local.x, self.size.0) && near(local.y, self.size.1),
+        )
+    }
+}
+
+fn placed(workspace: &mut Workspace, id: NodeId) -> Option<(Arc<Layout<()>>, Placing, String)> {
     let document = Arc::clone(workspace.session.document());
     let node = document.node(id)?;
     let content = node.text.as_ref()?.content.clone();
     let (layout, shift) = text_layout(&document, node, &mut workspace.session.text);
-    Some((
-        layout,
-        document.world(id) * Affine::translate((0.0, shift)),
-        content,
-    ))
+    let placing = Placing {
+        world: document.world(id) * Affine::translate((0.0, shift)),
+        along: Along::new(node, &layout),
+        size: (node.width, node.height),
+        overhang: overhang(&document, node),
+    };
+    Some((layout, placing, content))
 }
 
 pub fn start(state: &mut State, workspace: &mut Workspace, id: NodeId) {
@@ -136,15 +170,11 @@ fn press(
     if !pressed || !inside_canvas {
         return false;
     }
-    let Some((layout, world, _)) = placed(workspace, writing.id) else {
+    let Some((layout, placing, _)) = placed(workspace, writing.id) else {
         return true;
     };
-    let node = workspace.session.document().node(writing.id);
-    let size = node.map_or((0.0, 0.0), |node| (node.width, node.height));
-    let local = world.inverse() * place;
-    let slack = 6.0 / state.view.zoom;
-    let near = |at: f64, size: f64| at >= -slack && at <= size + slack;
-    if !near(local.x, size.0) || !near(local.y, size.1) {
+    let (local, on_text) = placing.in_text(place, 6.0 / state.view.zoom);
+    if !on_text {
         return true;
     }
     let (x, y) = (local.x as f32, local.y as f32);
@@ -162,8 +192,8 @@ fn drag(state: &mut State, workspace: &mut Workspace, at: eframe::egui::Pos2) {
     let Some(writing) = state.writing.as_mut().filter(|writing| writing.dragging) else {
         return;
     };
-    if let Some((layout, world, _)) = placed(workspace, writing.id) {
-        let local = world.inverse() * place;
+    if let Some((layout, placing, _)) = placed(workspace, writing.id) {
+        let (local, _) = placing.in_text(place, 0.0);
         writing.selection =
             writing
                 .selection
@@ -175,7 +205,7 @@ fn handle(ui: &Ui, state: &mut State, workspace: &mut Workspace, event: Event) -
     let Some(writing) = state.writing.as_ref() else {
         return false;
     };
-    let Some((layout, _, content)) = placed(workspace, writing.id) else {
+    let Some((layout, placing, content)) = placed(workspace, writing.id) else {
         return true;
     };
     let range = clamp(&content, writing.selection.text_range());
@@ -189,6 +219,12 @@ fn handle(ui: &Ui, state: &mut State, workspace: &mut Workspace, event: Event) -
                 replace(state, workspace, range, "");
             }
         }
+        // Text along a path is a single line.
+        Event::Key {
+            key: Key::Enter,
+            pressed: true,
+            ..
+        } if placing.along.is_some() => return true,
         Event::Key {
             key,
             pressed: true,
@@ -314,11 +350,11 @@ fn replace(state: &mut State, workspace: &mut Workspace, range: Range<usize>, wi
 
 fn caret(state: &State, workspace: &mut Workspace) -> Option<[eframe::egui::Pos2; 2]> {
     let writing = state.writing.as_ref()?;
-    let (layout, world, _) = placed(workspace, writing.id)?;
+    let (layout, placing, _) = placed(workspace, writing.id)?;
     let area = writing.selection.focus().geometry(&layout, 1.0);
     Some(
         [(area.x0, area.y0), (area.x0, area.y1)]
-            .map(|at| state.view.to_screen(world * Point::from(at))),
+            .map(|at| state.view.to_screen(placing.on_page(Point::from(at)))),
     )
 }
 
@@ -336,21 +372,40 @@ fn place_ime(ui: &Ui, state: &State, workspace: &mut Workspace) {
     });
 }
 
+fn pieces((area, line): (BoundingBox, usize)) -> Vec<(BoundingBox, usize)> {
+    let count = (area.width() / 4.0).ceil().clamp(1.0, 500.0) as u32;
+    let edge = |step: u32| {
+        area.width()
+            .mul_add(f64::from(step) / f64::from(count), area.x0)
+    };
+    (0..count)
+        .map(|step| {
+            let piece = BoundingBox::new(edge(step), area.y0, edge(step + 1), area.y1);
+            (piece, line)
+        })
+        .collect()
+}
+
 pub fn overlay(painter: &Painter, state: &State, workspace: &mut Workspace) {
     let Some(writing) = state.writing.as_ref() else {
         return;
     };
-    let Some((layout, world, _)) = placed(workspace, writing.id) else {
+    let Some((layout, placing, _)) = placed(workspace, writing.id) else {
         return;
     };
-    for (area, _) in writing.selection.geometry(&layout) {
+    let mut areas: Vec<_> = writing.selection.geometry(&layout);
+    if placing.along.is_some() {
+        // Short pieces follow the curve.
+        areas = areas.into_iter().flat_map(pieces).collect();
+    }
+    for (area, _) in areas {
         let corners = [
             (area.x0, area.y0),
             (area.x1, area.y0),
             (area.x1, area.y1),
             (area.x0, area.y1),
         ]
-        .map(|at| state.view.to_screen(world * Point::from(at)));
+        .map(|at| state.view.to_screen(placing.on_page(Point::from(at))));
         painter.add(Shape::convex_polygon(
             corners.to_vec(),
             theme::ACCENT.gamma_multiply(0.35),

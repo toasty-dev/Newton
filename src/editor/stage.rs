@@ -7,13 +7,17 @@ use eframe::egui::{
 use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
 
 use super::commands::Command;
-use super::pick::{chain_at, choose, container_at, deeper, is_screen, touching};
+use super::pick::{
+    chain_at, choose, container_at, deeper, is_screen, path_at, section_at, touching,
+};
 use super::snap::{self, Guide};
 use super::state::{Mode, State, Tool, View};
 use super::{pen, theme, write};
 use crate::document::{
     Action, Document, Interaction, Kind, Node, NodeId, Problem, Sizing, Transition, Trigger,
+    problem,
 };
+use crate::geometry::{Along, silhouette};
 use crate::mcp::workspace::Workspace;
 
 const GRAB: f64 = 7.0;
@@ -197,7 +201,7 @@ fn point(ui: &Ui, response: &Response, state: &mut State, workspace: &mut Worksp
     let Some(at) = pointer else { return };
     let place = state.view.to_page(at);
     let hovering = response.hovered() && matches!(state.gesture, Gesture::None);
-    if hovering && state.tool == Tool::Select {
+    if hovering && state.tool.picks() {
         let handle = handle_at(state, workspace, at);
         if let Some(handle) = handle {
             ui.ctx().set_cursor_icon(cursor(handle, workspace));
@@ -210,6 +214,10 @@ fn point(ui: &Ui, response: &Response, state: &mut State, workspace: &mut Worksp
         } else {
             CursorIcon::Crosshair
         });
+    } else if hovering && state.tool == Tool::PathText {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        let under = chain(state, workspace, place, &[]);
+        state.hovered = path_at(workspace.session.document(), &under);
     }
     if response.drag_started_by(PointerButton::Primary) && matches!(state.gesture, Gesture::None) {
         let origin = ui.input(|input| input.pointer.press_origin()).unwrap_or(at);
@@ -286,7 +294,11 @@ fn click(ui: &Ui, state: &mut State, workspace: &mut Workspace, at: Pos2, held: 
         draw_default(state, workspace, kind, place);
         return;
     }
-    if state.tool != Tool::Select {
+    if state.tool == Tool::PathText {
+        write_along(state, workspace, place);
+        return;
+    }
+    if !state.tool.picks() {
         return;
     }
     match target(ui, state, workspace, at, held) {
@@ -305,8 +317,32 @@ fn click(ui: &Ui, state: &mut State, workspace: &mut Workspace, at: Pos2, held: 
     }
 }
 
+/// Turns the shape under the pointer into text along it, starting where it was clicked.
+fn write_along(state: &mut State, workspace: &mut Workspace, place: Point) {
+    let under = chain(state, workspace, place, &[]);
+    let document = Arc::clone(workspace.session.document());
+    let found = path_at(&document, &under).and_then(|id| {
+        let shape = silhouette(&document, id, &mut workspace.session.text);
+        let at = document.world(id).inverse() * place;
+        Along::closest_part(&shape.path, at).map(|part| (id, part))
+    });
+    let Some((id, part)) = found else {
+        state.attempt::<()>(problem("there is no shape here to put text on"));
+        return;
+    };
+    // An open path has a beginning of its own.
+    let start = if part.closed { part.fraction } else { 0.0 };
+    let result = workspace
+        .session
+        .edit(|document| document.text_on_path(id, part.path, "Text on a path", start));
+    state.tool = Tool::Select;
+    if let Some(id) = state.attempt(result) {
+        write::start(state, workspace, id);
+    }
+}
+
 fn double_click(state: &mut State, workspace: &mut Workspace, place: Point) {
-    if state.tool != Tool::Select {
+    if !state.tool.picks() {
         return;
     }
     let chain = chain(state, workspace, place, &[]);
@@ -338,7 +374,7 @@ fn double_click(state: &mut State, workspace: &mut Workspace, place: Point) {
 
 fn draw_default(state: &mut State, workspace: &mut Workspace, kind: Kind, place: Point) {
     let under = chain(state, workspace, place, &[]);
-    let parent = container_at(workspace.session.document(), &under, workspace.page, &[]);
+    let parent = parent_for(workspace, kind, &under);
     let size = match kind {
         Kind::Text => Vec2::ZERO,
         Kind::Line => Vec2::new(100.0, 0.0),
@@ -360,6 +396,16 @@ fn draw_default(state: &mut State, workspace: &mut Workspace, kind: Kind, place:
         if kind == Kind::Text {
             write::start(state, workspace, id);
         }
+    }
+}
+
+/// Where something newly drawn goes.
+fn parent_for(workspace: &Workspace, kind: Kind, under: &[NodeId]) -> NodeId {
+    let document = workspace.session.document();
+    if kind == Kind::Section {
+        section_at(document, under, workspace.page)
+    } else {
+        container_at(document, under, workspace.page, &[])
     }
 }
 
@@ -415,12 +461,17 @@ fn begin(ui: &Ui, state: &mut State, workspace: &mut Workspace, origin: Pos2, he
     };
     if let Some(kind) = state.tool.draws() {
         let under = chain(state, workspace, from, &[]);
-        let parent = container_at(workspace.session.document(), &under, workspace.page, &[]);
+        let parent = parent_for(workspace, kind, &under);
         workspace.session.end_merge();
         state.gesture = change(workspace, What::Draw { kind, parent });
         return;
     }
-    if state.tool != Tool::Select {
+    if state.tool == Tool::PathText {
+        // A slow click counts as a drag.
+        write_along(state, workspace, from);
+        return;
+    }
+    if !state.tool.picks() {
         return;
     }
     let ids = workspace.session.document().outermost(&workspace.selection);
@@ -706,8 +757,12 @@ fn home(document: &Document, ids: &[NodeId], under: &[NodeId], page: NodeId) -> 
             .node(*id)
             .is_some_and(|node| node.kind == Kind::Component)
     });
+    let has_section = ids
+        .iter()
+        .any(|id| document.node(*id).is_some_and(|n| n.kind == Kind::Section));
     match bound {
         Some(parent) => parent.id,
+        None if has_section => section_at(document, under, page),
         None if has_component => parents.first().map_or(page, |parent| parent.id),
         None => container_at(document, under, page, ids),
     }
@@ -861,8 +916,10 @@ fn keep(edge: i8, low: f64, high: f64, size: f64) -> (f64, f64) {
 fn stretch(document: &mut Document, ids: &[NodeId], to: Resized) -> Result<(), Problem> {
     if let [id] = ids {
         let center = document.world(*id) * to.after.center();
+        let corner = document.world(*id) * Point::ZERO;
         document.resize(*id, to.after.width(), to.after.height())?;
-        return center_on(document, *id, center);
+        center_on(document, *id, center)?;
+        return hold_contents(document, *id, corner);
     }
     let ratio = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
     let scale = (
@@ -876,8 +933,26 @@ fn stretch(document: &mut Document, ids: &[NodeId], to: Resized) -> Result<(), P
             (old.y - to.before.y0).mul_add(scale.1, to.after.y0),
         );
         let (width, height) = document.get(*id).map(|node| (node.width, node.height))?;
+        let corner = document.world(*id) * Point::ZERO;
         document.resize(*id, width * scale.0, height * scale.1)?;
         center_on(document, *id, center)?;
+        hold_contents(document, *id, corner)?;
+    }
+    Ok(())
+}
+
+/// Leaves what a section holds where it was on the page. `corner` is where its top left was.
+fn hold_contents(document: &mut Document, id: NodeId, corner: Point) -> Result<(), Problem> {
+    let node = document.get(id)?;
+    if node.kind != Kind::Section {
+        return Ok(());
+    }
+    let moved = document.world(id).inverse() * corner;
+    for child in node.children.clone() {
+        document.update(child, |node| {
+            node.x += moved.x;
+            node.y += moved.y;
+        })?;
     }
     Ok(())
 }
@@ -903,7 +978,7 @@ fn finish(state: &mut State, workspace: &mut Workspace, at: Point) {
             state.select(workspace, vec![id]);
             if kind == Kind::Text {
                 write::start(state, workspace, id);
-            } else if kind == Kind::Frame {
+            } else if matches!(kind, Kind::Frame | Kind::Section) {
                 adopt(state, workspace, id);
             }
         }
@@ -911,7 +986,7 @@ fn finish(state: &mut State, workspace: &mut Workspace, at: Point) {
     }
 }
 
-/// A frame drawn around things takes them in.
+/// A frame or section drawn around things takes them in.
 fn adopt(state: &mut State, workspace: &mut Workspace, frame: NodeId) {
     let document = workspace.session.document();
     let Some(own) = document.bounds(frame) else {
@@ -925,6 +1000,10 @@ fn adopt(state: &mut State, workspace: &mut Workspace, frame: NodeId) {
     let covered: Vec<NodeId> = siblings
         .into_iter()
         .filter(|id| *id != frame)
+        .filter(|id| {
+            let kind = |id| document.node(id).map(|node| node.kind);
+            kind(*id) != Some(Kind::Section) || kind(frame) == Some(Kind::Section)
+        })
         .filter(|id| {
             document
                 .bounds(*id)
@@ -946,7 +1025,8 @@ fn connect(state: &mut State, workspace: &mut Workspace, from: NodeId, at: Point
         .ancestors(from)
         .map(|node| node.id)
         .collect::<Vec<_>>();
-    let target = under.first().copied().filter(|id| {
+    let sections = |id: &&NodeId| document.node(**id).is_some_and(|n| n.kind == Kind::Section);
+    let target = under.iter().find(|id| !sections(id)).copied().filter(|id| {
         *id != from && !own.contains(id) && document.node(*id).is_some_and(|n| n.kind.is_frame())
     });
     let Some(target) = target else { return };
@@ -1085,11 +1165,20 @@ fn labels(painter: &Painter, view: View, workspace: &Workspace) -> Vec<Label> {
     let Some(page) = document.node(workspace.page) else {
         return Vec::new();
     };
-    page.children
+    let mut named = Vec::new();
+    let mut waiting = page.children.clone();
+    while let Some(node) = waiting.pop().and_then(|id| document.node(id)) {
+        if node.kind == Kind::Section && node.visible {
+            // What a section holds is in front of it, so its labels are too.
+            named.extend(document.on_page(node.id).into_iter().rev());
+        }
+        named.push(node.id);
+    }
+    named
         .iter()
-        .rev()
         .filter_map(|id| document.node(*id))
-        .filter(|node| node.kind.is_frame() && node.kind != Kind::Instance && node.visible)
+        .filter(|node| node.kind == Kind::Section || node.kind.is_frame())
+        .filter(|node| node.kind != Kind::Instance && node.visible)
         .filter_map(|node| {
             let area = document.bounds(node.id)?;
             let at = view.to_screen(area.origin());

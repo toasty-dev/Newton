@@ -30,10 +30,12 @@ pub mod icon {
     pub const SELECT: char = '\u{e1c3}';
     pub const HAND: char = '\u{e1d7}';
     pub const FRAME: char = '\u{e291}';
+    pub const SECTION: char = '\u{e4a2}';
     pub const RECTANGLE: char = '\u{e167}';
     pub const ELLIPSE: char = '\u{e076}';
     pub const LINE: char = '\u{e51d}';
     pub const TEXT: char = '\u{e198}';
+    pub const PATH_TEXT: char = '\u{e38b}';
     pub const PEN: char = '\u{e131}';
     pub const IMAGE: char = '\u{e0f6}';
     pub const PLAY: char = '\u{e13c}';
@@ -74,6 +76,7 @@ pub mod icon {
     pub const UNDERLINE: char = '\u{e19a}';
     pub const STRIKE: char = '\u{e177}';
     pub const ITALIC: char = '\u{e0fb}';
+    pub const FLIP: char = '\u{e24a}';
     pub const UNLINK: char = '\u{e19c}';
     pub const SIDES: char = '\u{e245}';
     pub const PHONE: char = '\u{e163}';

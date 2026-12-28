@@ -39,6 +39,9 @@ fn fit_text(document: &mut Document, id: NodeId, text: &mut TextEngine) {
     let Some(node) = document.node(id) else {
         return;
     };
+    if !node.is_block_text() {
+        return;
+    }
     let Some(content) = &node.text else { return };
     let style = document.text_style(content);
     let free = node.sizing_x == Sizing::Hug;
@@ -195,7 +198,7 @@ fn node_has_children(document: &Document, id: NodeId) -> bool {
 fn holds(node: &Node, parent: Option<&Node>, sizing: Sizing) -> bool {
     match sizing {
         Sizing::Fixed => true,
-        Sizing::Hug => node.layout.is_none() && node.kind != Kind::Text,
+        Sizing::Hug => node.layout.is_none() && !node.is_block_text(),
         Sizing::Fill => parent.is_none(),
     }
 }
@@ -224,7 +227,7 @@ fn branch(
         (Direction::Column, node.sizing_y, node.height),
     ];
     for (axis, sizing, own) in axes {
-        let hugs = node.layout.is_some() || node.kind == Kind::Text;
+        let hugs = node.layout.is_some() || node.is_block_text();
         let size = match (sizing, parent) {
             (Sizing::Fill, Some(direction)) => {
                 if direction == axis {

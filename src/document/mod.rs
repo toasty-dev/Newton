@@ -176,6 +176,19 @@ impl Document {
         std::iter::successors(self.node(id).and_then(up), move |node| up(node))
     }
 
+    /// What sits on a page, with sections replaced by what they hold.
+    pub fn on_page(&self, page: NodeId) -> Vec<NodeId> {
+        let children = self.node(page).map(|page| page.children.as_slice());
+        children
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|id| match self.node(*id) {
+                Some(node) if node.kind == Kind::Section => self.on_page(*id),
+                _ => vec![*id],
+            })
+            .collect()
+    }
+
     pub fn page_of(&self, id: NodeId) -> Option<NodeId> {
         let node = self.node(id)?;
         if node.kind == Kind::Page {

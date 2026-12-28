@@ -113,22 +113,24 @@ const SHORTCUTS: [(Command, KeyboardShortcut); 28] = [
     (Command::ZoomOut, keys(CTRL, Key::Minus)),
 ];
 
-const TOOLS: [(Tool, Key); 8] = [
-    (Tool::Select, Key::V),
-    (Tool::Hand, Key::H),
-    (Tool::Frame, Key::F),
-    (Tool::Rectangle, Key::R),
-    (Tool::Ellipse, Key::O),
-    (Tool::Line, Key::L),
-    (Tool::Text, Key::T),
-    (Tool::Pen, Key::P),
+const TOOLS: [(Tool, KeyboardShortcut); 10] = [
+    (Tool::Select, keys(PLAIN, Key::V)),
+    (Tool::Hand, keys(PLAIN, Key::H)),
+    (Tool::Frame, keys(PLAIN, Key::F)),
+    (Tool::Section, keys(SHIFT, Key::S)),
+    (Tool::Rectangle, keys(PLAIN, Key::R)),
+    (Tool::Ellipse, keys(PLAIN, Key::O)),
+    (Tool::Line, keys(PLAIN, Key::L)),
+    (Tool::Text, keys(PLAIN, Key::T)),
+    (Tool::PathText, keys(SHIFT, Key::T)),
+    (Tool::Pen, keys(PLAIN, Key::P)),
 ];
 
-pub fn tool_key(tool: Tool) -> &'static str {
+pub fn tool_key(ctx: &Context, tool: Tool) -> String {
     TOOLS
         .iter()
         .find(|(other, _)| *other == tool)
-        .map_or("", |(_, key)| key.name())
+        .map_or_else(String::new, |(_, keys)| ctx.format_shortcut(keys))
 }
 
 impl Command {
@@ -206,30 +208,32 @@ impl Command {
         let one = (picked.len() == 1).then(|| picked[0]);
         let owned = |node: &Node| node.source.is_none();
         let free = !picked.is_empty() && picked.iter().all(|node| owned(node));
+        // Sections only go on a page, so nothing can be wrapped around them.
+        let wraps = free && picked.iter().all(|node| node.kind != Kind::Section);
         match self {
             Self::Undo => workspace.session.can_undo(),
             Self::Redo => workspace.session.can_redo(),
             Self::Copy | Self::Hide | Self::Lock | Self::ZoomSelection => !picked.is_empty(),
-            Self::Cut
-            | Self::Duplicate
-            | Self::Delete
-            | Self::Group
-            | Self::Frame
-            | Self::Order(_) => free,
+            Self::Cut | Self::Duplicate | Self::Delete | Self::Order(_) => free,
+            Self::Group | Self::Frame => wraps,
             Self::AutoLayout => {
-                free && one.is_none_or(|node| node.layout.is_none() && node.kind != Kind::Instance)
+                wraps && one.is_none_or(|node| node.layout.is_none() && node.kind != Kind::Instance)
             }
             Self::Component => {
-                free && picked
-                    .iter()
-                    .all(|node| !matches!(node.kind, Kind::Component | Kind::VariantSet))
+                wraps
+                    && picked
+                        .iter()
+                        .all(|node| !matches!(node.kind, Kind::Component | Kind::VariantSet))
             }
             Self::Variants => {
                 picked.len() > 1 && picked.iter().all(|node| node.kind == Kind::Component)
             }
             Self::Ungroup => one.is_some_and(|n| {
                 owned(n)
-                    && matches!(n.kind, Kind::Group | Kind::Boolean | Kind::Frame)
+                    && matches!(
+                        n.kind,
+                        Kind::Group | Kind::Boolean | Kind::Frame | Kind::Section
+                    )
                     && !n.children.is_empty()
             }),
             Self::Detach => one.is_some_and(|n| owned(n) && n.kind == Kind::Instance),
@@ -243,7 +247,8 @@ impl Command {
             }
             Self::Distribute(_) => free && picked.len() > 2,
             Self::Combine(_) => {
-                free && picked.len() > 1
+                wraps
+                    && picked.len() > 1
                     && picked.iter().all(|node| {
                         !node.kind.is_frame() && !matches!(node.kind, Kind::Group | Kind::Line)
                     })
@@ -395,8 +400,10 @@ pub fn keyboard(ctx: &Context, state: &mut State, workspace: &mut Workspace) {
     if plus(Key::Plus) || plus(Key::Equals) {
         Command::ZoomIn.run(state, workspace);
     }
-    for (tool, key) in TOOLS {
-        let pressed = ctx.input(|input| input.modifiers.is_none() && input.key_pressed(key));
+    for (tool, keys) in TOOLS {
+        let pressed = ctx.input(|input| {
+            input.modifiers == keys.modifiers && input.key_pressed(keys.logical_key)
+        });
         if pressed && state.pen.is_none() {
             state.tool = tool;
         }
@@ -452,12 +459,18 @@ fn paste(state: &mut State, workspace: &mut Workspace) {
         .first()
         .and_then(|id| document.node(*id))
         .and_then(|node| {
-            let holds = matches!(node.kind, Kind::Frame | Kind::Component)
+            let holds = matches!(node.kind, Kind::Frame | Kind::Component | Kind::Section)
                 && node.source.is_none()
                 && !state.clipboard.roots.contains(&node.id);
             if holds { Some(node.id) } else { node.parent }
         })
         .filter(|parent| document.owning_instance(*parent).is_none())
+        .filter(|parent| {
+            let section = document
+                .node(*parent)
+                .is_some_and(|p| p.kind == Kind::Section);
+            section || !state.clipboard.has_section()
+        })
         .unwrap_or(workspace.page);
     let clipboard = &state.clipboard;
     let result = workspace
@@ -634,13 +647,6 @@ fn flatten(document: &mut Document, id: NodeId, shape: Silhouette) -> Result<Nod
     if shape.path.elements().is_empty() {
         return problem("there is nothing to flatten");
     }
-    let place = node.parent.and_then(|parent| {
-        let siblings = &document.node(parent)?.children;
-        siblings.iter().position(|child| *child == id)
-    });
-    let Some(parent) = node.parent else {
-        return problem("pages can't be flattened");
-    };
     let flat = Node {
         kind: Kind::Path,
         outline: Some(Outline {
@@ -654,6 +660,5 @@ fn flatten(document: &mut Document, id: NodeId, shape: Silhouette) -> Result<Nod
         sizing_y: Sizing::Fixed,
         ..node
     };
-    document.remove(id)?;
-    document.insert(parent, place, flat)
+    document.replace(id, flat)
 }

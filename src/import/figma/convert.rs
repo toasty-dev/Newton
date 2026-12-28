@@ -233,7 +233,8 @@ impl<'a> Converter<'a> {
 
     fn kind(&mut self, json: &Value) -> Option<Kind> {
         Some(match word(&json["type"]) {
-            "FRAME" | "SECTION" => Kind::Frame,
+            "FRAME" => Kind::Frame,
+            "SECTION" => Kind::Section,
             "GROUP" => Kind::Group,
             "RECTANGLE" => Kind::Rectangle,
             "ELLIPSE" if whole(&json["arcData"]) => Kind::Ellipse,
@@ -596,6 +597,7 @@ impl<'a> Converter<'a> {
                 "BOTTOM" => TextVertical::Bottom,
                 _ => TextVertical::Top,
             },
+            ..Text::default()
         });
         let resize = look["textAutoResize"]
             .as_str()

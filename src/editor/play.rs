@@ -37,7 +37,7 @@ pub struct Play {
 fn first_screen(workspace: &Workspace) -> Option<NodeId> {
     let document = workspace.session.document();
     let is_screen = |id: &NodeId| document.node(*id).is_some_and(|node| node.kind.is_frame());
-    let children = &document.node(workspace.page)?.children;
+    let children = document.on_page(workspace.page);
     let selected = workspace.selection.first().and_then(|id| {
         std::iter::once(*id)
             .chain(document.ancestors(*id).map(|node| node.id))

@@ -23,6 +23,8 @@ pub enum Kind {
     Page,
     #[default]
     Frame,
+    /// Holds screens on a page. It never lays out, clips or resizes them.
+    Section,
     Group,
     Rectangle,
     Ellipse,
@@ -40,6 +42,7 @@ impl Kind {
         match self {
             Self::Page => "Page",
             Self::Frame => "Frame",
+            Self::Section => "Section",
             Self::Group => "Group",
             Self::Rectangle => "Rectangle",
             Self::Ellipse => "Ellipse",
@@ -65,6 +68,14 @@ impl Kind {
         matches!(
             self,
             Self::Frame | Self::Component | Self::VariantSet | Self::Instance
+        )
+    }
+
+    /// Shapes with a path text can run along.
+    pub const fn carries_text(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle | Self::Ellipse | Self::Line | Self::Path | Self::Boolean
         )
     }
 
@@ -498,6 +509,20 @@ pub struct Text {
     pub style: TextStyle,
     pub align: TextAlign,
     pub vertical: TextVertical,
+    /// Where text on a path begins, as a fraction of the path.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub path_start: f64,
+    /// Runs text along the other side of its path, the other way around.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub path_flip: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 /// Vector outline in its own coordinates; `view` is the box that maps onto the node's size.
@@ -772,6 +797,7 @@ pub struct Node {
     pub pin_y: Pin,
 
     pub text: Option<Text>,
+    /// The shape of a path, or what text runs along.
     pub outline: Option<Outline>,
     pub operation: BooleanOperation,
 
@@ -834,6 +860,11 @@ impl Node {
         }
     }
 
+    /// Whether this is text in lines, rather than along a path.
+    pub fn is_block_text(&self) -> bool {
+        self.kind == Kind::Text && self.outline.is_none()
+    }
+
     /// Records which property groups differ from `before`, for nodes inside an instance.
     pub fn note_overrides(&mut self, before: &Self) {
         let text = |n: &Self| n.text.clone().unwrap_or_default();
@@ -845,7 +876,9 @@ impl Node {
                 new.style != old.style
                     || new.saved_style != old.saved_style
                     || new.align != old.align
-                    || new.vertical != old.vertical,
+                    || new.vertical != old.vertical
+                    || new.path_start.to_bits() != old.path_start.to_bits()
+                    || new.path_flip != old.path_flip,
             ),
             (Field::Fills, self.fills != before.fills),
             (Field::Stroke, self.stroke != before.stroke),

@@ -11,7 +11,7 @@ use super::pick::{chain_at, container_at};
 use super::state::{State, Tool, View};
 use super::theme;
 use crate::document::{Document, Kind, Node, NodeId, Outline, Problem, StrokeAlign};
-use crate::geometry::silhouette;
+use crate::geometry::fitted;
 use crate::mcp::workspace::Workspace;
 
 const GRAB: f32 = 7.0;
@@ -206,14 +206,15 @@ pub fn open(state: &mut State, workspace: &mut Workspace, id: NodeId) {
 
 impl Pen {
     /// Reads the points back, after an undo or an agent changed the path.
-    fn reload(&mut self, workspace: &mut Workspace) -> bool {
+    fn reload(&mut self, workspace: &Workspace) -> bool {
         self.revision = workspace.session.revision();
         let document = std::sync::Arc::clone(workspace.session.document());
         let Some(id) = self.id else { return true };
         if document.node(id).is_none() {
             return false;
         }
-        let shape = silhouette(&document, id, &mut workspace.session.text);
+        // The path itself, also for text that runs along it.
+        let shape = document.node(id).and_then(fitted).unwrap_or_default();
         self.trails = trails(&(document.world(id) * shape.path));
         self.active = self
             .active

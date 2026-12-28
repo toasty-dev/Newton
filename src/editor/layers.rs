@@ -72,10 +72,12 @@ pub fn kind_icon(node: &Node) -> char {
     match node.kind {
         Kind::Page => icon::FILE,
         Kind::Frame => icon::FRAME,
+        Kind::Section => icon::SECTION,
         Kind::Group => icon::GROUP,
         Kind::Rectangle => icon::RECTANGLE,
         Kind::Ellipse => icon::ELLIPSE,
         Kind::Line => icon::LINE,
+        Kind::Text if node.outline.is_some() => icon::PATH_TEXT,
         Kind::Text => icon::TEXT,
         Kind::Path => icon::PEN,
         Kind::Boolean => match node.operation {
@@ -504,7 +506,7 @@ fn spot(document: &Document, state: &State, row: &Row, area: Rect, y: f32) -> Op
     let part = (y - area.top()) / area.height();
     let holds = matches!(
         node.kind,
-        Kind::Frame | Kind::Group | Kind::Component | Kind::VariantSet
+        Kind::Frame | Kind::Section | Kind::Group | Kind::Component | Kind::VariantSet
     ) && node.source.is_none();
     if holds && (0.25..0.75).contains(&part) {
         return Some(Spot {

@@ -14,7 +14,7 @@ use crate::document::{
     Color, Document, Effect, Grain, ImageFit, Kind, Node, NodeId, Noise, Paint, Shadow, Stop,
     Stroke, StrokeAlign, StrokeCap, StrokeJoin, Texture, local,
 };
-use crate::geometry::{Silhouette, box_path, corner_radii, silhouette, text_layout};
+use crate::geometry::{Silhouette, box_path, corner_radii, overhang, silhouette, text_layout};
 use crate::layout::text::TextEngine;
 
 /// An image scaled down by a power of two, so shrunk photos stay smooth.
@@ -118,7 +118,7 @@ impl Painter {
         let mut area = document.bounds_of(&roots).ok_or_else(nothing)?;
         for id in &roots {
             if let Some(node) = document.node(*id) {
-                area = area.union(reach(node, document.bounds(*id).unwrap_or(area)));
+                area = area.union(reach(document, node, document.bounds(*id).unwrap_or(area)));
             }
         }
         if page.is_some() {
@@ -168,7 +168,7 @@ impl Painter {
         let transform = parent * local(node);
         let area = Rect::new(0.0, 0.0, node.width, node.height);
         let seen = transform
-            .transform_rect_bbox(reach(node, area))
+            .transform_rect_bbox(reach(pass.document, node, area))
             .overlaps(pass.view);
         // Contents may stick out, unless clipped.
         if !seen && (node.clip || node.children.is_empty() || node.kind == Kind::Boolean) {
@@ -274,7 +274,7 @@ impl Painter {
     /// The part of the canvas a node and its contents can reach.
     fn extent(pass: &Pass, node: &Node, transform: Affine) -> Rect {
         let own = Rect::new(0.0, 0.0, node.width, node.height);
-        let area = transform.transform_rect_bbox(reach(node, own));
+        let area = transform.transform_rect_bbox(reach(pass.document, node, own));
         let to_page = pass.document.world(node.id);
         match pass.document.bounds(node.id) {
             // Contents may stick out of a node that doesn't clip them.
@@ -318,7 +318,7 @@ impl Painter {
 
     fn body(&mut self, pass: &mut Pass, node: &Node, transform: Affine) -> Result<(), GpuError> {
         // Outlining every letter is slow, and plain text never looks at it.
-        let plain = node.kind == Kind::Text
+        let plain = node.is_block_text()
             && node.stroke.is_none()
             && node.effects.is_empty()
             && node
@@ -492,7 +492,7 @@ impl Painter {
             return;
         }
         let paint = brush(pass.document, node, paint);
-        if node.kind == Kind::Text {
+        if node.is_block_text() {
             let (layout, shift) = text_layout(pass.document, node, pass.text);
             let place = transform * Affine::translate((0.0, shift));
             // Gradients span the box, not the shifted text.
@@ -640,7 +640,11 @@ impl Painter {
         // See-through nodes would otherwise show their own shadow behind them.
         let hollow = !opaque(pass.document, node) && node.kind != Kind::Text;
         if hollow {
-            let area = reach(node, Rect::new(0.0, 0.0, node.width, node.height));
+            let area = reach(
+                pass.document,
+                node,
+                Rect::new(0.0, 0.0, node.width, node.height),
+            );
             let mut outside = area.inflate(2.0, 2.0).to_path(0.1);
             outside.extend(path.clone());
             self.canvas.push_clip(&outside, transform, Fill::EvenOdd);
@@ -733,7 +737,10 @@ impl Painter {
                 return Ok(());
             }
         }
-        let margin = shadow.blur * 2.0 + shadow.x.abs().max(shadow.y.abs()) + 10.0;
+        let margin = shadow.blur * 2.0
+            + shadow.x.abs().max(shadow.y.abs())
+            + overhang(pass.document, node)
+            + 10.0;
         let mut around = Rect::new(0.0, 0.0, node.width, node.height)
             .inflate(margin, margin)
             .to_path(0.1);
@@ -790,7 +797,7 @@ impl Painter {
                 Some((shape.outline.path.clone(), shape.rule)),
             ),
             StrokeAlign::Outside => {
-                let margin = stroke.width * 4.0 + 10.0;
+                let margin = stroke.width * 4.0 + overhang(pass.document, node) + 10.0;
                 let mut outside = Rect::new(0.0, 0.0, node.width, node.height)
                     .inflate(margin, margin)
                     .to_path(0.1);
@@ -878,7 +885,9 @@ const fn scramble(value: u64) -> u64 {
 }
 
 /// How far a node's own paint reaches, shadows and strokes included.
-pub(super) fn reach(node: &Node, area: Rect) -> Rect {
+pub(super) fn reach(document: &Document, node: &Node, area: Rect) -> Rect {
+    let letters = overhang(document, node);
+    let area = area.inflate(letters, letters);
     let stroke = node.stroke.as_ref().map_or(0.0, |s| s.width * 2.0);
     let mut reach = area.inflate(stroke, stroke);
     for effect in &node.effects {
@@ -898,7 +907,7 @@ pub(super) fn reach(node: &Node, area: Rect) -> Rect {
 }
 
 pub(super) const fn is_box(node: &Node) -> bool {
-    node.kind.is_frame() || matches!(node.kind, Kind::Rectangle | Kind::Ellipse)
+    node.kind.is_frame() || matches!(node.kind, Kind::Section | Kind::Rectangle | Kind::Ellipse)
 }
 
 /// The radius when all four corners share one, which allows a much faster shadow.

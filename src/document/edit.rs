@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use vello_gpu::kurbo::{Affine, Point, Rect, Vec2};
+use vello_gpu::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 
 use super::{
-    Action, Asset, BooleanOperation, Color, Document, Kind, Node, NodeId, Paint, Pin, Problem,
-    Sizing, TextStyle, problem,
+    Action, Asset, BooleanOperation, Color, Document, Kind, Node, NodeId, Outline, Paint, Pin,
+    Problem, Sizing, Text, TextStyle, problem,
 };
 
 /// Nodes lifted out of a document, ready to paste into any other.
@@ -18,6 +18,12 @@ pub struct Fragment {
     assets: BTreeMap<String, Arc<Asset>>,
     colors: BTreeMap<String, Color>,
     text_styles: BTreeMap<String, TextStyle>,
+}
+
+impl Fragment {
+    pub fn has_section(&self) -> bool {
+        self.nodes.iter().any(|node| node.kind == Kind::Section)
+    }
 }
 
 /// Layout and drawing recurse, and run out of stack somewhere past 256.
@@ -98,6 +104,9 @@ impl Document {
         let old = (node.width, node.height);
         (node.width, node.height) = (width, height);
         if node.layout.is_some() || old == (width, height) {
+            return;
+        }
+        if node.kind == Kind::Section {
             return;
         }
         let scales = node.kind.fits_children();
@@ -268,6 +277,9 @@ impl Document {
         if node.kind == Kind::Instance || node.source.is_some() {
             return problem("an instance's contents come from its component; edit that instead");
         }
+        if kind == Kind::Section && !matches!(node.kind, Kind::Page | Kind::Section) {
+            return problem("a section can only go on a page or in another section");
+        }
         if node.kind == Kind::VariantSet && kind != Kind::Component {
             return problem("a variant set only holds components");
         }
@@ -386,7 +398,10 @@ impl Document {
     /// Dissolves a group or frame, leaving its children where they were.
     pub fn unwrap(&mut self, id: NodeId) -> Result<Vec<NodeId>, Problem> {
         let node = self.get(id)?;
-        if !matches!(node.kind, Kind::Group | Kind::Frame | Kind::Boolean) {
+        if !matches!(
+            node.kind,
+            Kind::Group | Kind::Frame | Kind::Section | Kind::Boolean
+        ) {
             return problem(format!(
                 "\"{}\" is a {} and can't be ungrouped",
                 node.name,
@@ -533,6 +548,81 @@ impl Document {
         }
         self.drop_dangling_actions();
         Ok(roots)
+    }
+
+    /// Puts another node where `id` was, for changes to what kind of node it is.
+    pub fn replace(&mut self, id: NodeId, with: Node) -> Result<NodeId, Problem> {
+        let old = self.get(id)?;
+        if old.source.is_some() {
+            return problem("parts of an instance can't be replaced; detach it first");
+        }
+        let Some(parent) = old.parent else {
+            return problem("pages can't be replaced");
+        };
+        let place = self.get(parent)?.children.iter().position(|c| *c == id);
+        // Removing the old one first could take an emptied group along.
+        let new = self.insert(parent, place, with)?;
+        self.remove(id)?;
+        Ok(new)
+    }
+
+    /// Turns a shape into text running along `path`, given in the shape's own coordinates.
+    pub fn text_on_path(
+        &mut self,
+        id: NodeId,
+        path: BezPath,
+        content: &str,
+        start: f64,
+    ) -> Result<NodeId, Problem> {
+        let node = self.get(id)?.clone();
+        if !node.kind.carries_text() {
+            return problem(format!(
+                "\"{}\" is a {} and has no path for text",
+                node.name,
+                node.kind.label().to_lowercase()
+            ));
+        }
+        if path.segments().next().is_none() {
+            return problem(format!("\"{}\" has no path for text", node.name));
+        }
+        // The text looks like what it replaces, so it shows wherever the shape did.
+        let plain = Node::starter(Kind::Text);
+        let fills = match (node.fills.is_empty(), node.stroke) {
+            (false, _) => node.fills,
+            (true, Some(stroke)) => vec![stroke.paint],
+            (true, None) => plain.fills.clone(),
+        };
+        self.replace(
+            id,
+            Node {
+                fills,
+                name: content.to_owned(),
+                text: Some(Text {
+                    content: content.to_owned(),
+                    path_start: start.clamp(0.0, 1.0),
+                    ..Text::default()
+                }),
+                // A line has no height, so its view is kept from collapsing.
+                outline: Some(Outline {
+                    path,
+                    view: [node.width.max(1.0), node.height.max(1.0)],
+                    even_odd: false,
+                }),
+                x: node.x,
+                y: node.y,
+                width: node.width.max(1.0),
+                height: node.height.max(1.0),
+                rotation: node.rotation,
+                opacity: node.opacity,
+                sizing_x: Sizing::Fixed,
+                sizing_y: Sizing::Fixed,
+                floating: node.floating,
+                pin_x: node.pin_x,
+                pin_y: node.pin_y,
+                interactions: node.interactions,
+                ..plain
+            },
+        )
     }
 
     /// Copies nodes in place, each directly in front of its original.

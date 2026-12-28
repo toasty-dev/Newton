@@ -70,6 +70,16 @@ impl Node {
                 node.fills = solid([255; 4]);
                 node.clip = true;
             }
+            Kind::Section => {
+                node.fills = solid([128, 128, 128, 31]);
+                node.stroke = Some(super::Stroke {
+                    paint: Paint::Solid {
+                        color: Color([128, 128, 128, 102]),
+                    },
+                    ..super::Stroke::default()
+                });
+                node.radius = [8.0; 4];
+            }
             Kind::Rectangle | Kind::Ellipse | Kind::Path | Kind::Boolean => {
                 node.fills = solid([217, 217, 217, 255]);
             }
@@ -218,9 +228,16 @@ fn validate(document: &Document, node: &Node) -> Result<(), Problem> {
             "\"text\" only belongs on text nodes, not \"{name}\""
         ));
     }
-    if node.outline.is_some() && node.kind != Kind::Path {
+    if node.outline.is_some() && !matches!(node.kind, Kind::Path | Kind::Text) {
         return problem(format!(
-            "\"outline\" only belongs on path nodes, not \"{name}\""
+            "\"outline\" only belongs on path and text nodes, not \"{name}\""
+        ));
+    }
+    if let Some(text) = &node.text
+        && !(0.0..=1.0).contains(&text.path_start)
+    {
+        return problem(format!(
+            "\"path_start\" of \"{name}\" should be from 0 to 1"
         ));
     }
     if node.layout.is_some() && !node.kind.is_frame() {

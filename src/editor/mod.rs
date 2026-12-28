@@ -669,26 +669,70 @@ fn canvas(ui: &Ui, state: &mut State, workspace: &mut Workspace, picture: &mut P
 fn rail(ui: &mut Ui, state: &mut State) {
     use theme::icon;
     ui.spacing_mut().item_spacing.y = 4.0;
-    let tools = [
-        (Tool::Select, icon::SELECT, "Select"),
-        (Tool::Hand, icon::HAND, "Move around"),
-        (Tool::Frame, icon::FRAME, "Frame"),
-        (Tool::Rectangle, icon::RECTANGLE, "Rectangle"),
-        (Tool::Ellipse, icon::ELLIPSE, "Ellipse"),
-        (Tool::Line, icon::LINE, "Line"),
-        (Tool::Pen, icon::PEN, "Pen"),
-        (Tool::Text, icon::TEXT, "Text"),
+    let families: [&[(Tool, char, &str)]; 8] = [
+        &[(Tool::Select, icon::SELECT, "Select")],
+        &[(Tool::Hand, icon::HAND, "Move around")],
+        &[
+            (Tool::Frame, icon::FRAME, "Frame"),
+            (Tool::Section, icon::SECTION, "Section"),
+        ],
+        &[(Tool::Rectangle, icon::RECTANGLE, "Rectangle")],
+        &[(Tool::Ellipse, icon::ELLIPSE, "Ellipse")],
+        &[(Tool::Line, icon::LINE, "Line")],
+        &[(Tool::Pen, icon::PEN, "Pen")],
+        &[
+            (Tool::Text, icon::TEXT, "Text"),
+            (Tool::PathText, icon::PATH_TEXT, "Text on a path"),
+        ],
     ];
-    for (tool, symbol, name) in tools {
-        let label = format!("{name}  {}", commands::tool_key(tool));
-        let on = state.tool == tool;
-        if widgets::sized_icon(ui, symbol, &label, on, theme::TOOL, 16.0).clicked() {
-            state.tool = tool;
-        }
+    for family in families {
+        tools(ui, state, family);
     }
     if widgets::sized_icon(ui, icon::IMAGE, "Image", false, theme::TOOL, 16.0).clicked() {
         state.requests.push(Request::PlaceImage);
     }
+}
+
+/// One slot of the tool rail: a tool, with the ones related to it on a right click.
+fn tools(ui: &mut Ui, state: &mut State, family: &[(Tool, char, &str)]) {
+    let used = family.iter().find(|(tool, ..)| *tool == state.tool);
+    let Some((tool, symbol, name)) = used.or_else(|| family.first()) else {
+        return;
+    };
+    let label = format!("{name}  {}", commands::tool_key(ui.ctx(), *tool));
+    let slot = widgets::sized_icon(ui, *symbol, &label, used.is_some(), theme::TOOL, 16.0);
+    if slot.clicked() {
+        state.tool = *tool;
+    }
+    if family.len() < 2 {
+        return;
+    }
+    // A corner mark shows that there is more here.
+    let corner = slot.rect.right_bottom() - vec2(4.0, 4.0);
+    let mark = vec![corner, corner - vec2(4.0, 0.0), corner - vec2(0.0, 4.0)];
+    ui.painter().add(egui::Shape::convex_polygon(
+        mark,
+        theme::MUTED,
+        egui::Stroke::NONE,
+    ));
+    let toggle = slot
+        .secondary_clicked()
+        .then_some(egui::SetOpenCommand::Toggle);
+    egui::Popup::menu(&slot)
+        .open_memory(toggle)
+        .align(egui::RectAlign::RIGHT_START)
+        .show(|ui| {
+            ui.set_min_width(170.0);
+            for (tool, symbol, name) in family {
+                let icon = widgets::icon(*symbol, 14.0, theme::MUTED);
+                let button = egui::Button::new((icon, *name))
+                    .shortcut_text(commands::tool_key(ui.ctx(), *tool));
+                if ui.add(button).clicked() {
+                    state.tool = *tool;
+                    ui.close();
+                }
+            }
+        });
 }
 
 fn notice(ctx: &Context, state: &mut State) {
@@ -789,7 +833,10 @@ fn landing(workspace: &Workspace) -> NodeId {
         .selection
         .first()
         .and_then(|id| document.node(*id))
-        .filter(|node| matches!(node.kind, Kind::Frame | Kind::Component) && node.source.is_none())
+        .filter(|node| {
+            matches!(node.kind, Kind::Frame | Kind::Component | Kind::Section)
+                && node.source.is_none()
+        })
         .map_or(workspace.page, |node| node.id)
 }
 

@@ -30,7 +30,7 @@ The starter designs shown here ship with Newton and were built through its MCP t
 
 ## Features
 
-- **Draw:** frames, shapes, text, images, a pen tool, and boolean shapes that stay editable.
+- **Draw:** frames, sections, shapes, text, text along a path, images, a pen tool, and boolean shapes that stay editable.
 - **Style:** gradients, strokes, layer blur, background blur, glass, noise, texture, and shadows that follow any outline, including text.
 - **Lay out:** auto layout with wrapping, plus edge pinning for ordinary frames.
 - **Reuse:** components, variants, saved colors and text styles, and a starter kit.
@@ -226,7 +226,7 @@ Open a design in Newton and ask your agent for something like "Add a settings sc
 | Tools | What an agent can do |
 | --- | --- |
 | Inspect | Read layers, the current selection, components, styles and fonts, and take screenshots |
-| Draw | Create, change, move, group and delete layers, combine shapes, and import images and SVG |
+| Draw | Create, change, move, group and delete layers, run text along a path, combine shapes, and import images and SVG |
 | Reuse | Build components, variants and saved styles, or add the starter kit |
 | Prototype | Link screens with triggers and animations |
 | Finish | Export PNG and SVG, undo and redo |

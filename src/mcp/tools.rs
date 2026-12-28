@@ -16,6 +16,7 @@ use crate::document::{
     BooleanOperation, Color, Document, Interaction, Kind, Node, NodeId, Problem, Session,
     TextStyle, file, problem,
 };
+use crate::geometry::silhouette;
 use crate::import;
 use crate::render::gpu::Gpu;
 use crate::render::painter::Painter;
@@ -231,6 +232,18 @@ pub const TOOLS: &[Tool] = &[
             })
         },
         &["component"],
+    ),
+    write(
+        "text_on_path",
+        "Turns a shape, line or path into text that runs along its outline. Returns the id of the text.",
+        || {
+            json!({
+                "node": id("Rectangle, ellipse, line, path or boolean"),
+                "text": text("What it says"),
+                "start": {"type": "number", "description": "Where on the outline the text begins, 0 to 1. 0 by default"}
+            })
+        },
+        &["node", "text"],
     ),
     write(
         "boolean_operation",
@@ -775,6 +788,7 @@ fn change(workspace: &mut Workspace, name: &str, arguments: Value) -> Result<Val
             Ok(json!({"nodes": freed}))
         }
         "create_variant_set" => create_variant_set(session, arguments),
+        "text_on_path" => text_on_path(session, arguments),
         "boolean_operation" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -819,6 +833,24 @@ fn update_nodes(session: &mut Session, arguments: Value) -> Result<Value, Proble
         Ok(())
     })?;
     Ok(json!({"updated": count}))
+}
+
+fn text_on_path(session: &mut Session, arguments: Value) -> Result<Value, Problem> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Arguments {
+        node: NodeId,
+        text: String,
+        #[serde(default)]
+        start: f64,
+    }
+    let wanted: Arguments = read_arguments(arguments)?;
+    let document = session.document().clone();
+    let shape = silhouette(&document, wanted.node, &mut session.text);
+    let id = session.edit(|document| {
+        document.text_on_path(wanted.node, shape.path, &wanted.text, wanted.start)
+    })?;
+    Ok(json!({"id": id}))
 }
 
 fn create_variant_set(session: &mut Session, arguments: Value) -> Result<Value, Problem> {

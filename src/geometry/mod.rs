@@ -14,8 +14,14 @@ use vello_gpu::kurbo::{
     flatten,
 };
 
-use crate::document::{BooleanOperation, Document, Kind, Node, NodeId, TextVertical, local};
+use crate::document::{
+    BooleanOperation, Document, Kind, Node, NodeId, TextAlign, TextVertical, local,
+};
 use crate::layout::text::TextEngine;
+
+mod along;
+
+pub use along::Along;
 
 const TOLERANCE: f64 = 0.05;
 
@@ -80,25 +86,12 @@ pub fn silhouette(document: &Document, id: NodeId, text: &mut TextEngine) -> Sil
                 even_odd: false,
             }
         }
-        Kind::Path => node
-            .outline
-            .as_ref()
-            .map(|outline| {
-                let scale = |size: f64, view: f64| if view > 0.0 { size / view } else { 1.0 };
-                let fit = Affine::scale_non_uniform(
-                    scale(node.width, outline.view[0]),
-                    scale(node.height, outline.view[1]),
-                );
-                Silhouette {
-                    path: fit * outline.path.clone(),
-                    even_odd: outline.even_odd,
-                }
-            })
-            .unwrap_or_default(),
+        Kind::Path => fitted(node).unwrap_or_default(),
         Kind::Text => {
             let (layout, shift) = text_layout(document, node, text);
+            let along = Along::new(node, &layout);
             Silhouette {
-                path: Affine::translate((0.0, shift)) * glyph_path(&layout),
+                path: Affine::translate((0.0, shift)) * glyph_path(&layout, along.as_ref()),
                 even_odd: false,
             }
         }
@@ -124,6 +117,28 @@ pub fn silhouette(document: &Document, id: NodeId, text: &mut TextEngine) -> Sil
     }
 }
 
+/// A node's own outline, stretched to its size.
+pub fn fitted(node: &Node) -> Option<Silhouette> {
+    let outline = node.outline.as_ref()?;
+    let scale = |size: f64, view: f64| if view > 0.0 { size / view } else { 1.0 };
+    let fit = Affine::scale_non_uniform(
+        scale(node.width, outline.view[0]),
+        scale(node.height, outline.view[1]),
+    );
+    Some(Silhouette {
+        path: fit * outline.path.clone(),
+        even_odd: outline.even_odd,
+    })
+}
+
+/// How far text on a path can stick out of its node's box.
+pub fn overhang(document: &Document, node: &Node) -> f64 {
+    match &node.text {
+        Some(text) if node.outline.is_some() => document.text_style(text).size * 1.3,
+        _ => 0.0,
+    }
+}
+
 /// Shaped text and how far down it starts inside its box.
 pub fn text_layout(
     document: &Document,
@@ -132,6 +147,11 @@ pub fn text_layout(
 ) -> (Arc<Layout<()>>, f64) {
     let text = node.text.clone().unwrap_or_default();
     let style = document.text_style(&text);
+    if node.outline.is_some() {
+        // One line, and still one byte for each line break, so carets stay in place.
+        let line = text.content.replace('\n', " ");
+        return (engine.shape(&line, style, TextAlign::Left, None), 0.0);
+    }
     // A hair of slack keeps text that measured itself from wrapping through rounding.
     let layout = engine.shape(
         &text.content,
@@ -182,7 +202,7 @@ fn point(x: f32, y: f32) -> Point {
 }
 
 /// Text as outlines, for shadows, boolean shapes and export.
-pub fn glyph_path(layout: &Layout<()>) -> BezPath {
+pub fn glyph_path(layout: &Layout<()>, along: Option<&Along>) -> BezPath {
     let mut path = BezPath::new();
     for line in layout.lines() {
         for item in line.items() {
@@ -208,9 +228,11 @@ pub fn glyph_path(layout: &Layout<()>) -> BezPath {
                 let Some(outline) = outlines.get(GlyphId::new(glyph.id)) else {
                     continue;
                 };
+                let middle = f64::from(glyph.x + glyph.advance / 2.0);
                 let mut pen = Pen {
                     path: BezPath::new(),
-                    place: Affine::translate(Vec2::new(glyph.x.into(), glyph.y.into()))
+                    place: along.map_or(Affine::IDENTITY, |along| along.place(middle))
+                        * Affine::translate(Vec2::new(glyph.x.into(), glyph.y.into()))
                         * Affine::skew(-slant, 0.0),
                 };
                 let settings =
@@ -220,7 +242,10 @@ pub fn glyph_path(layout: &Layout<()>) -> BezPath {
                 }
             }
             for bar in decorations(&glyphs) {
-                path.extend(bar.to_path(TOLERANCE));
+                match along {
+                    Some(along) => path.extend(along.bend(bar)),
+                    None => path.extend(bar.to_path(TOLERANCE)),
+                }
             }
         }
     }

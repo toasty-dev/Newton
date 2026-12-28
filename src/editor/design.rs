@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 
 use super::paint::{self, Asked};
+use super::pen;
 use super::state::{Request, State};
 use super::theme::{self, icon};
 use super::widgets::{self, Range, dropdown, icon_button, number, section};
@@ -335,7 +336,7 @@ impl Panel<'_> {
     }
 
     fn sizing(&mut self, ui: &mut Ui) {
-        let hugs = self.all(|node| node.layout.is_some() || node.kind == Kind::Text);
+        let hugs = self.all(|node| node.layout.is_some() || node.is_block_text());
         let fills = self
             .all(|node| !node.floating && self.parent_of(node).is_some_and(|p| p.layout.is_some()));
         if !hugs && !fills {
@@ -720,7 +721,9 @@ impl Panel<'_> {
     }
 
     fn appearance(&mut self, ui: &mut Ui) {
-        let rounds = self.all(|node| node.kind.is_frame() || node.kind == Kind::Rectangle);
+        let rounds = self.all(|node| {
+            node.kind.is_frame() || matches!(node.kind, Kind::Rectangle | Kind::Section)
+        });
         section(
             ui,
             "Appearance",
@@ -1168,7 +1171,38 @@ impl Panel<'_> {
         });
     }
 
+    /// Where text sits on its path.
+    fn path_place(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let now = self.shared_number(|node| {
+                node.text
+                    .as_ref()
+                    .map_or(0.0, |text| text.path_start * 100.0)
+            });
+            let label = "Start  ";
+            if let Some(start) = number(ui, label, "Start on path", HALF, now, Range::PERCENT) {
+                self.set_text("path start", |text| text.path_start = start / 100.0);
+            }
+            let flip = self
+                .shared(|node| node.text.as_ref().is_some_and(|text| text.path_flip))
+                .unwrap_or_default();
+            if icon_button(ui, icon::FLIP, "Other side of the path", flip).clicked() {
+                self.set_text("path flip", |text| text.path_flip = !flip);
+            }
+            if let [id] = self.ids.as_slice()
+                && self.nodes().all(|node| node.source.is_none())
+                && icon_button(ui, icon::PEN, "Edit path", false).clicked()
+            {
+                pen::open(self.state, self.workspace, *id);
+            }
+        });
+    }
+
     fn text_place(&mut self, ui: &mut Ui) {
+        let along = self.all(|node| node.outline.is_some());
+        if along {
+            self.path_place(ui);
+        }
         ui.horizontal(|ui| {
             let now = self.shared(|node| node.text.as_ref().map(|text| text.align));
             let options = [
@@ -1177,14 +1211,27 @@ impl Panel<'_> {
                 (TextAlign::Right, icon::TEXT_RIGHT, "Align right"),
                 (TextAlign::Justify, icon::TEXT_JUSTIFY, "Justify"),
             ];
-            if let Some(align) = widgets::choices(ui, now.flatten(), &options) {
+            // A single line along a path has nothing to justify.
+            let options = &options[..if along { 3 } else { 4 }];
+            if let Some(align) = widgets::choices(ui, now.flatten(), options) {
                 self.set_text("text align", |text| text.align = align);
             }
             let now = self.shared(|node| node.text.as_ref().map(|text| text.vertical));
+            let names = if along {
+                ["Above path", "On path", "Below path"]
+            } else {
+                ["Top", "Middle", "Bottom"]
+            };
+            // Text above a path has the path at its bottom edge.
+            let icons = if along {
+                [icon::BOTTOM_EDGES, icon::CENTERS_Y, icon::TOP_EDGES]
+            } else {
+                [icon::TOP_EDGES, icon::CENTERS_Y, icon::BOTTOM_EDGES]
+            };
             let options = [
-                (TextVertical::Top, icon::TOP_EDGES, "Top"),
-                (TextVertical::Middle, icon::CENTERS_Y, "Middle"),
-                (TextVertical::Bottom, icon::BOTTOM_EDGES, "Bottom"),
+                (TextVertical::Top, icons[0], names[0]),
+                (TextVertical::Middle, icons[1], names[1]),
+                (TextVertical::Bottom, icons[2], names[2]),
             ];
             if let Some(vertical) = widgets::choices(ui, now.flatten(), &options) {
                 self.set_text("text vertical", |text| text.vertical = vertical);

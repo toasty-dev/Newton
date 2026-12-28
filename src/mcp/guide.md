@@ -5,7 +5,7 @@ Work in this order: `get_tree` to see what exists, `create_nodes` to build whole
 If a document is open in the app, your edits appear there live and `file` can be left out. Pass `file` to work on a document that isn't open; use `create_document` for a new one.
 
 ## Nodes
-Types: frame, group, rectangle, ellipse, line, text, path, boolean, component, variant_set, instance.
+Types: frame, section, group, rectangle, ellipse, line, text, path, boolean, component, variant_set, instance.
 Positions are pixels from the parent's top left. Children later in the list are in front.
 Common properties: name, x, y, width, height, rotation, visible, opacity (0 to 1), fills, stroke, radius (number or [top left, top right, bottom right, bottom left]), effects, clip.
 
@@ -17,6 +17,8 @@ Common properties: name, x, y, width, height, rotation, visible, opacity (0 to 1
   - {"type":"texture","size":2,"radius":6,"clip":false}: scatters the edges, like torn paper or chalk. It scatters contents too, so keep text in a separate layer on top.
 - text: {"content":"Hi","style":{"family":"Inter","size":16,"weight":400,"italic":false,"line_height":1.4,"letter_spacing":0,"decoration":"none|underline|strikethrough"},"align":"left|center|right|justify","vertical":"top|middle|bottom","saved_style":"Heading"}. "text":"Hi" also works. Text color is its fills. Text sizes itself unless given a width.
 - path: outline {"d":"SVG path data","view":[width,height]}
+- text on a path: a text node with an outline as above and a width and height runs along that outline in one line. `text_on_path` does the same with an existing shape. In "text", path_start (0 to 1) is where it begins, path_flip puts it on the other side, align places it around the start, and vertical top|middle|bottom puts it above, on or below the path.
+- section: gathers related screens on a page, with a label and a background. It goes directly on a page or in another section, holds frames or anything else, and never lays out, clips or resizes its contents.
 
 ## Auto layout
 Prefer it over absolute positions. On a frame or component: layout {"direction":"row|column","gap":8,"padding":16 or [top,right,bottom,left],"distribute":"start|center|end|space_between","align":"start|center|end","wrap":false}.

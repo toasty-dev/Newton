@@ -1,7 +1,7 @@
 use vello_gpu::kurbo::{ParamCurveNearest, Point, Rect, Shape};
 
 use crate::document::{Document, Kind, Node, NodeId, local};
-use crate::geometry::silhouette;
+use crate::geometry::{Along, fitted, overhang, silhouette};
 use crate::layout::text::TextEngine;
 
 /// Finds what is under a point, from the page's own child down to the innermost node.
@@ -38,8 +38,9 @@ fn inside(
             return false;
         }
         let at = local(node).inverse() * at;
+        let letters = reach + overhang(document, node);
         let in_box = Rect::new(0.0, 0.0, node.width, node.height)
-            .inflate(reach, reach)
+            .inflate(letters, letters)
             .contains(at);
         if node.clip && !in_box {
             return false;
@@ -72,6 +73,11 @@ fn touches(document: &Document, text: &mut TextEngine, node: &Node, at: Point, r
                     .segments()
                     .any(|segment| segment.nearest(at, 0.1).distance_sq <= edge * edge)
         }
+        Kind::Text if node.outline.is_some() => {
+            let path = fitted(node).unwrap_or_default().path;
+            Along::closest_part(&path, at)
+                .is_none_or(|part| part.away <= reach + overhang(document, node))
+        }
         _ => true,
     }
 }
@@ -79,6 +85,11 @@ fn touches(document: &Document, text: &mut TextEngine, node: &Node, at: Point, r
 /// Picks which node of a chain a click means: siblings of the selection first, then the
 /// outermost useful node.
 pub fn choose(document: &Document, chain: &[NodeId], selection: &[NodeId]) -> Option<NodeId> {
+    let first = *chain.first()?;
+    // Sections only gather things, so clicks go to what is in them.
+    if chain.len() > 1 && document.node(first)?.kind == Kind::Section {
+        return choose(document, &chain[1..], selection);
+    }
     let parents: Vec<Option<NodeId>> = selection
         .iter()
         .filter_map(|id| document.node(*id))
@@ -103,12 +114,12 @@ pub fn choose(document: &Document, chain: &[NodeId], selection: &[NodeId]) -> Op
 
 pub fn is_screen(document: &Document, id: NodeId) -> bool {
     document.node(id).is_some_and(|node| {
-        matches!(node.kind, Kind::Frame | Kind::VariantSet)
+        matches!(node.kind, Kind::Frame | Kind::VariantSet | Kind::Section)
             && !node.children.is_empty()
             && node
                 .parent
                 .and_then(|parent| document.node(parent))
-                .is_some_and(|parent| parent.kind == Kind::Page)
+                .is_some_and(|parent| matches!(parent.kind, Kind::Page | Kind::Section))
     })
 }
 
@@ -137,13 +148,39 @@ pub fn container_at(
                     .is_some_and(|node| node.kind != Kind::Instance && node.kind != Kind::Boolean)
         })
         .filter(|id| {
-            document
-                .node(**id)
-                .is_some_and(|node| matches!(node.kind, Kind::Frame | Kind::Component))
+            document.node(**id).is_some_and(|node| {
+                matches!(node.kind, Kind::Frame | Kind::Component | Kind::Section)
+            })
         })
         .last()
         .copied()
         .unwrap_or(page)
+}
+
+/// The innermost section under a point, the only thing besides the page another can go into.
+pub fn section_at(document: &Document, chain: &[NodeId], page: NodeId) -> NodeId {
+    let section = |id: &&NodeId| {
+        document
+            .node(**id)
+            .is_some_and(|node| node.kind == Kind::Section)
+    };
+    chain
+        .iter()
+        .take_while(section)
+        .last()
+        .copied()
+        .unwrap_or(page)
+}
+
+/// The shape under a point that text can run along. A boolean counts as one shape.
+pub fn path_at(document: &Document, chain: &[NodeId]) -> Option<NodeId> {
+    let node = |id: &NodeId| document.node(*id);
+    chain
+        .iter()
+        .copied()
+        .find(|id| node(id).is_some_and(|node| node.kind == Kind::Boolean))
+        .or_else(|| chain.last().copied())
+        .filter(|id| node(id).is_some_and(|n| n.kind.carries_text() && n.source.is_none()))
 }
 
 /// Unlocked, visible nodes touching a dragged rectangle.
@@ -166,7 +203,12 @@ pub fn touching(document: &Document, page: NodeId, area: Rect) -> Vec<NodeId> {
         let covered = document.bounds(*id).is_some_and(|own| {
             area.x0 <= own.x0 && area.y0 <= own.y0 && area.x1 >= own.x1 && area.y1 >= own.y1
         });
-        if is_screen(document, *id) && !covered {
+        let section = document
+            .node(*id)
+            .is_some_and(|node| node.kind == Kind::Section);
+        if section && !covered {
+            found.extend(touching(document, *id, area));
+        } else if is_screen(document, *id) && !covered {
             let children = document.node(*id).map(|node| node.children.clone());
             found.extend(
                 children

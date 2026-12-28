@@ -15,10 +15,13 @@ pub enum Tool {
     Select,
     Hand,
     Frame,
+    Section,
     Rectangle,
     Ellipse,
     Line,
     Text,
+    /// Puts text along the shape that is clicked.
+    PathText,
     Pen,
 }
 
@@ -27,12 +30,18 @@ impl Tool {
     pub const fn draws(self) -> Option<Kind> {
         match self {
             Self::Frame => Some(Kind::Frame),
+            Self::Section => Some(Kind::Section),
             Self::Rectangle => Some(Kind::Rectangle),
             Self::Ellipse => Some(Kind::Ellipse),
             Self::Line => Some(Kind::Line),
             Self::Text => Some(Kind::Text),
-            Self::Select | Self::Hand | Self::Pen => None,
+            Self::Select | Self::Hand | Self::PathText | Self::Pen => None,
         }
+    }
+
+    /// Whether clicks select what is under them.
+    pub const fn picks(self) -> bool {
+        matches!(self, Self::Select)
     }
 }
 

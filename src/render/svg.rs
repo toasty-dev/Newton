@@ -12,7 +12,7 @@ use crate::document::{
     Color, Document, Effect, ImageFit, Kind, Node, NodeId, Noise, Paint, Problem, Shadow, Stop,
     Stroke, StrokeAlign, StrokeCap, StrokeJoin, local,
 };
-use crate::geometry::{Silhouette, box_path, silhouette};
+use crate::geometry::{Silhouette, box_path, overhang, silhouette};
 use crate::layout::text::TextEngine;
 
 /// Starts the id of every group of effect helper shapes, so import can leave them out.
@@ -44,7 +44,7 @@ pub fn export(
     let mut area: Option<Rect> = None;
     for id in &roots {
         let node = document.get(*id)?;
-        let own = reach(node, document.bounds(*id).unwrap_or_default());
+        let own = reach(document, node, document.bounds(*id).unwrap_or_default());
         area = Some(area.map_or(own, |area| area.union(own)));
     }
     let mut view = area.ok_or_else(|| Problem("there is nothing to draw".to_owned()))?;
@@ -286,7 +286,11 @@ impl Writer<'_> {
         } else {
             // See-through nodes would otherwise show their own shadow behind them.
             let hollow = (node.kind != Kind::Text && !opaque(self.document, node)).then(|| {
-                let area = reach(node, Rect::new(0.0, 0.0, node.width, node.height));
+                let area = reach(
+                    self.document,
+                    node,
+                    Rect::new(0.0, 0.0, node.width, node.height),
+                );
                 let mut outside = area.inflate(2.0, 2.0).to_path(0.1);
                 outside.extend(shape.path.clone());
                 self.clip(&outside, true)
@@ -303,7 +307,10 @@ impl Writer<'_> {
 
     /// The shadow of everything around the shape, seen only inside it.
     fn inner_shadow(&mut self, node: &Node, shape: &Silhouette, shadow: &Shadow) {
-        let margin = shadow.blur * 2.0 + shadow.x.abs().max(shadow.y.abs()) + 10.0;
+        let margin = shadow.blur * 2.0
+            + shadow.x.abs().max(shadow.y.abs())
+            + overhang(self.document, node)
+            + 10.0;
         let mut around = Rect::new(0.0, 0.0, node.width, node.height)
             .inflate(margin, margin)
             .to_path(0.1);
@@ -479,7 +486,7 @@ impl Writer<'_> {
                 Some((shape.path.clone(), shape.even_odd)),
             ),
             StrokeAlign::Outside => {
-                let margin = stroke.width * 4.0 + 10.0;
+                let margin = stroke.width * 4.0 + overhang(self.document, node) + 10.0;
                 let mut outside = Rect::new(0.0, 0.0, node.width, node.height)
                     .inflate(margin, margin)
                     .to_path(0.1);

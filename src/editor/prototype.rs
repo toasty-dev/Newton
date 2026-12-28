@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
             let on_page = node
                 .parent
                 .and_then(|id| document.node(id))
-                .is_some_and(|parent| parent.kind == Kind::Page);
+                .is_some_and(|parent| matches!(parent.kind, Kind::Page | Kind::Section));
             if on_page && node.kind.is_frame() {
                 start(ui, state, workspace, &document, node);
             }
@@ -110,10 +110,9 @@ fn screens(document: &Document, node: &Node) -> Vec<(NodeId, String)> {
     document
         .pages
         .iter()
-        .filter_map(|page| document.node(*page))
-        .flat_map(|page| &page.children)
-        .filter(|id| **id != node.id && !own.contains(id))
-        .filter_map(|id| document.node(*id))
+        .flat_map(|page| document.on_page(*page))
+        .filter(|id| *id != node.id && !own.contains(id))
+        .filter_map(|id| document.node(id))
         .filter(|screen| screen.kind.is_frame() && screen.kind != Kind::VariantSet)
         .map(|screen| (screen.id, screen.name.clone()))
         .collect()
