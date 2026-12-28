@@ -203,12 +203,15 @@ impl Canvas {
         self.push_clip(&area.to_path(0.1), Affine::IDENTITY, Fill::NonZero);
     }
 
-    pub fn keep(&self) -> Kept {
-        Kept {
-            draft: self.draft.clone(),
-            target: self.target.clone(),
+    /// Puts the picture away. What comes next gets textures of its own, whatever its size.
+    pub fn keep(&mut self) -> Kept {
+        let kept = Kept {
+            draft: std::mem::replace(&mut self.draft, self.gpu.deep_texture(1, 1)),
+            target: std::mem::replace(&mut self.target, self.gpu.texture(1, 1)),
             background: self.background,
-        }
+        };
+        self.resize_scene();
+        kept
     }
 
     pub fn restore(&mut self, kept: Kept) {

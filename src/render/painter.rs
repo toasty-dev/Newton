@@ -40,6 +40,17 @@ struct Pass<'a> {
     shadow: bool,
 }
 
+impl Pass<'_> {
+    /// Draws with more in view, for what ends up that far from where it is drawn.
+    fn widened<T>(&mut self, by: f64, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let view = self.view;
+        self.view = view.inflate(by, by);
+        let drawn = draw(self);
+        self.view = view;
+        drawn
+    }
+}
+
 struct Form {
     outline: Silhouette,
     rule: Fill,
@@ -240,7 +251,8 @@ impl Painter {
                 inside(own, pass, to * transform)
             })?;
         } else {
-            inside(self, pass, transform)?;
+            let spill = blur.unwrap_or(0.0) * 1.5 * scale_of(transform);
+            pass.widened(spill, |pass| inside(self, pass, transform))?;
         }
         for _ in 0..layers {
             self.canvas.pop();
@@ -747,7 +759,9 @@ impl Painter {
         let offset = (shadow.x as f32, shadow.y as f32);
         self.canvas
             .push_shadow(offset, sigma as f32, color, transform);
-        let drawn = draw(self, pass, transform);
+        let away = Vec2::new(shadow.x, shadow.y).hypot();
+        let spill = away * scale_of(transform) + wide * 3.0;
+        let drawn = pass.widened(spill, |pass| draw(self, pass, transform));
         self.canvas.pop();
         drawn
     }

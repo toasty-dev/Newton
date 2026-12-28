@@ -207,12 +207,18 @@ pub fn backdrop(document: &Document, page: NodeId) -> Ink {
     })))
 }
 
+/// Whole pixels to move by. Exactly half a pixel stays put, or the picture would move back and
+/// forth on every frame.
+fn steps(moved: f64) -> f64 {
+    (moved.abs() - 0.5 - 1e-6).ceil().max(0.0).copysign(moved)
+}
+
 /// How far the last picture moves, and which parts of the canvas it can't provide. Moves only by
 /// whole pixels, so `new` is adjusted to match. Nothing when starting over is better.
 fn reuse(old: &Scene, new: &mut Scene, text: &mut TextEngine) -> Option<((i32, i32), Vec<Rect>)> {
     let whole = new.whole();
     let moved = (old.origin - new.origin) * new.zoom;
-    let (across, down) = (moved.x.round(), moved.y.round());
+    let (across, down) = (steps(moved.x), steps(moved.y));
     if across.abs() >= whole.x1 || down.abs() >= whole.y1 {
         return None;
     }
