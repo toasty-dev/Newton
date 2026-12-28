@@ -35,10 +35,11 @@ pub fn show(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
         Frame::new().inner_margin(edges).show(ui, |ui| {
             ui.label(theme::muted("No components yet"));
             ui.add_space(8.0);
-            let add = Button::new("Add starter kit")
-                .fill(theme::RAISED)
-                .min_size(vec2(ui.available_width(), 28.0));
-            if ui.add(add).clicked() {
+            let add = Button::new("Add starter kit").fill(theme::RAISED);
+            if ui
+                .add_sized(vec2(ui.available_width(), theme::ROW), add)
+                .clicked()
+            {
                 let added = workspace.session.edit(starters::add_kit);
                 state.attempt(added);
             }
