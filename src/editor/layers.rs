@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextWrapping};
 use eframe::egui::{
-    Align2, Button, Color32, CursorIcon, DragAndDrop, FontId, Frame, Id, Key, Margin, Modifiers,
-    Painter, Panel, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
-    TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, Button, Color32, CursorIcon, DragAndDrop, FontId, Id, Key, Margin, Modifiers, Painter,
+    Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextStyle, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 
 use super::commands::Command;
@@ -49,12 +49,19 @@ pub fn show(ui: &mut Ui, state: &mut State, workspace: &mut Workspace) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let count = workspace.session.document().pages.len();
     let list = (count as f32 * theme::ROW).min(PAGES_MOST);
-    Panel::bottom("pages")
-        .resizable(false)
-        .exact_size(theme::ROW + list + 12.0)
-        .frame(Frame::new().inner_margin(Margin::symmetric(0, 6)))
-        .show(ui, |ui| pages(ui, state, workspace));
-    tree(ui, state, workspace);
+    // A nested bottom panel doesn't take its height from what comes after it, so split by hand.
+    let all = ui.available_rect_before_wrap();
+    let (above, below) = all.split_top_bottom_at_y(all.bottom() - theme::ROW - list - 12.0);
+    ui.scope_builder(UiBuilder::new().max_rect(above), |ui| {
+        ui.shrink_clip_rect(above);
+        tree(ui, state, workspace);
+    });
+    let line = Stroke::new(1.0, theme::LINE);
+    ui.painter().hline(below.x_range(), below.top(), line);
+    let inside = below.shrink2(vec2(0.0, 6.0));
+    ui.scope_builder(UiBuilder::new().max_rect(inside), |ui| {
+        pages(ui, state, workspace);
+    });
 }
 
 pub fn kind_icon(node: &Node) -> char {
